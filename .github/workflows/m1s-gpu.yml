@@ -5,80 +5,69 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore executable bits
         run: git grep -zIl -e '^#!' | xargs -0 -r chmod +x
-      - name: Xcode with iPhoneOS SDK
+      - name: Install build tools and Clang 19
         run: |
           set -euo pipefail
-          pick=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
-          [ -n "$pick" ] && sudo xcode-select -s "$pick/Contents/Developer"
-          xcodebuild -version
-          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
-          case "$ver" in 2[7-9]*|[3-9][0-9]*) min=27.0 ;; *) min=${ver%.*}; [ -n "$min" ] || min=26.0 ;; esac
-          echo "IOS_SDK=$sdk" >> "$GITHUB_ENV"
-          echo "IOS_TBD=$sdk" >> "$GITHUB_ENV"
-          echo "IOS_MIN=$min" >> "$GITHUB_ENV"
-          echo "IOS_TARGET=arm64e-apple-ios$min" >> "$GITHUB_ENV"
-      - name: Tools and Python
-        timeout-minutes: 25
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang-19 lld-19 llvm-19 libclang-19-dev \
+            meson ninja-build bison flex glslang-tools \
+            libdispatch-dev patchelf libzstd-dev
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
+          pip install --break-system-packages mako pyyaml packaging
+      - name: Rust 1.98.0
         run: |
-          set -euo pipefail
-          brew install gawk ninja glslang shaderc spirv-tools bison flex coreutils llvm uv
-          mkdir -p "$RUNNER_TEMP/bin"
-          ln -sf "$(brew --prefix gawk)/bin/gawk" "$RUNNER_TEMP/bin/awk"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          uv venv --python 3.12 "$RUNNER_TEMP/py"
-          uv pip install --python "$RUNNER_TEMP/py/bin/python" meson mako pyyaml packaging
-          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
           rustup toolchain install 1.98.0 --profile minimal
           rustup +1.98.0 component add rust-src
+      - name: Build oneios-tool
+        run: |
+          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
+      - name: Build Apple ld64 with TAPI support
+        run: |
+          set -euo pipefail
+          scripts/setup/ios-toolchain.sh --ld
       - name: Fetch pinned sources
-        timeout-minutes: 45
         run: |
           set -euo pipefail
           kernel/fetch.sh Droid-VM-UniXNU
           scripts/setup/get-references.sh NativeMetal NativeAdreno NativeMobileDisplay AdrenoPM4 metal2vulkan mesa-droidvm
-          scripts/setup/ios-toolchain.sh || true
-      - name: Add OneiOSRadeonMetalDevice subclass to NativeAdrenoMetalPlugin.mm
+      - name: Add OneiOSRadeonMetalDevice subclass
         run: |
           f=$(find external drivers -name NativeAdrenoMetalPlugin.mm 2>/dev/null | head -1)
           echo "Patching $f"
           [ -n "$f" ] && [ -f "$f" ]
-          printf '\n@interface OneiOSRadeonMetalDevice : NativeAdrenoMetalDevice\n@end\n@implementation OneiOSRadeonMetalDevice\n@end\n' >> "$f" 
+          printf '\n@interface OneiOSRadeonMetalDevice : NativeAdrenoMetalDevice\n@end\n@implementation OneiOSRadeonMetalDevice\n@end\n' >> "$f"
       - name: Build metal2vulkan-rt bundle for iPhone18,2 24B156
-        timeout-minutes: 120
         env:
           ONEIOS_METAL_TARGET: 'iPhone18,2 24B156'
-          JOBS: '6'
+          IOS_TBD: '${{ github.workspace }}/out/ios27-tbd'
+          JOBS: '4'
         run: |
           set -euo pipefail
-          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
+          export PATH="${{ github.workspace }}/out/ios-toolchain/cctools/bin:$PATH"
           tools/oneios-tool/target/release/oneios-tool build guest metal --build 24B156 --out out/userland 2>&1 | tee metal-build.log
       - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS 27
-        timeout-minutes: 90
         env:
-          JOBS: '6'
+          JOBS: '4'
         run: |
           set -euo pipefail
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          . scripts/ios/env.sh
-          OUT=$PWD/out/radv-ios
-          SRC=$OUT/mesa
-          BUILD=$OUT/build
+          export PATH="${{ github.workspace }}/out/ios-toolchain/cctools/bin:$PATH"
+          OUT="${{ github.workspace }}/out/radv-ios"
+          SRC="$OUT/mesa"
+          BUILD="$OUT/build"
           mkdir -p "$OUT/dl"
           wrap=external/mesa-droidvm/subprojects/libdrm.wrap
           dir=$(sed -n 's/^directory = //p' "$wrap")
           url=$(sed -n 's/^source_url = //p' "$wrap")
           sum=$(sed -n 's/^source_hash = //p' "$wrap")
-          file=$OUT/dl/$(sed -n 's/^source_filename = //p' "$wrap")
+          file="$OUT/dl/$(sed -n 's/^source_filename = //p' "$wrap")"
           [ -f "$file" ] || curl -sSLfo "$file" "$url"
           echo "$sum  $file" | sha256sum -c --quiet -
           tar -C "$OUT" -xf "$file"
@@ -88,14 +77,13 @@ jobs:
             echo "Applying $p"
             git -C "$SRC" apply "$p"
           done
-          ar=$(command -v llvm-ar || xcrun --sdk iphoneos --find ar)
           cat <<CROSS > "$OUT/ios-cross.txt"
           [binaries]
-          c = '$IOS_DIR/ios-clang'
-          cpp = '$IOS_DIR/ios-clang++'
-          objc = '$IOS_DIR/ios-clang'
-          ar = '$ar'
-          strip = '$IOS_CCTOOLS/strip'
+          c = 'clang'
+          cpp = 'clang++'
+          objc = 'clang'
+          ar = 'llvm-ar-19'
+          strip = 'llvm-strip-19'
           pkg-config = '/usr/bin/false'
           [host_machine]
           system = 'darwin'
@@ -105,8 +93,10 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
-          cpp_args = ['-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
+          c_args = ['-target', 'arm64e-apple-darwin', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-I${{ github.workspace }}/out/ios27-tbd/usr/include']
+          cpp_args = ['-target', 'arm64e-apple-darwin', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-I${{ github.workspace }}/out/ios27-tbd/usr/include']
+          c_link_args = ['-target', 'arm64e-apple-darwin', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          cpp_link_args = ['-target', 'arm64e-apple-darwin', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
           CROSS
           meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
             --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \
@@ -125,11 +115,7 @@ jobs:
           cp -R out/userland/NativeAdrenoMetal.bundle "$B"
           mv "$B/NativeAdrenoMetal" "$B/OneiOSRadeonMetal"
           cp out/radv-ios/build/src/amd/vulkan/libvulkan_radeon.dylib "$B/libvulkan_freedreno.dylib"
-          install_name_tool -id @loader_path/libvulkan_freedreno.dylib "$B/libvulkan_freedreno.dylib"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable OneiOSRadeonMetal" "$B/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.oneios.radeonmetal" "$B/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :NSPrincipalClass OneiOSRadeonMetalDevice" "$B/Info.plist" || \
-            /usr/libexec/PlistBuddy -c "Add :NSPrincipalClass string OneiOSRadeonMetalDevice" "$B/Info.plist"
+          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
           "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/libvulkan_freedreno.dylib"
           "$TOOL" ios macho-check --arch arm64e "$B/OneiOSRadeonMetal" "$B/libvulkan_freedreno.dylib"
           "$TOOL" ios gpuaddon "$B" out/m1s-gpu/OneiOSRadeonMetal.gpuaddon
