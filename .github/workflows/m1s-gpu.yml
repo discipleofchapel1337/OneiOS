@@ -6,60 +6,26 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Restore executable bits
-        run: git grep -zIl -e '^#!' | xargs -0 -r chmod +x
-      - name: Install build tools and Clang 19
+      - name: Install Clang 19, lld and Meson
         run: |
           set -euo pipefail
-          sudo add-apt-repository -y universe
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            clang-19 lld-19 llvm-19 libclang-19-dev \
-            meson ninja-build bison flex glslang-tools \
-            libdispatch-dev patchelf libzstd-dev
+            clang-19 lld-19 llvm-19 meson ninja-build bison flex \
+            patchelf libzstd-dev
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
           pip install --break-system-packages mako pyyaml packaging
-      - name: Rust 1.98.0
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal
-          rustup +1.98.0 component add rust-src
-      - name: Build oneios-tool
-        run: |
-          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
-      - name: Build Apple ld64 with TAPI support
+      - name: Fetch mesa-droidvm reference
         run: |
           set -euo pipefail
-          scripts/setup/ios-toolchain.sh --ld
-      - name: Fetch pinned sources
-        run: |
-          set -euo pipefail
-          kernel/fetch.sh Droid-VM-UniXNU
-          scripts/setup/get-references.sh NativeMetal NativeAdreno NativeMobileDisplay AdrenoPM4 metal2vulkan mesa-droidvm
-      - name: Add OneiOSRadeonMetalDevice subclass
-        run: |
-          f=$(find external drivers -name NativeAdrenoMetalPlugin.mm 2>/dev/null | head -1)
-          echo "Patching $f"
-          [ -n "$f" ] && [ -f "$f" ]
-          printf '\n@interface OneiOSRadeonMetalDevice : NativeAdrenoMetalDevice\n@end\n@implementation OneiOSRadeonMetalDevice\n@end\n' >> "$f"
-      - name: Build metal2vulkan-rt bundle for iPhone18,2 24B156
-        env:
-          ONEIOS_METAL_TARGET: 'iPhone18,2 24B156'
-          IOS_TBD: '${{ github.workspace }}/out/ios27-tbd'
-          JOBS: '4'
-        run: |
-          set -euo pipefail
-          export PATH="${{ github.workspace }}/out/ios-toolchain/cctools/bin:$PATH"
-          tools/oneios-tool/target/release/oneios-tool build guest metal --build 24B156 --out out/userland 2>&1 | tee metal-build.log
+          scripts/setup/get-references.sh mesa-droidvm
       - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS 27
-        env:
-          JOBS: '4'
         run: |
           set -euo pipefail
-          export PATH="${{ github.workspace }}/out/ios-toolchain/cctools/bin:$PATH"
           OUT="${{ github.workspace }}/out/radv-ios"
           SRC="$OUT/mesa"
           BUILD="$OUT/build"
@@ -106,27 +72,14 @@ jobs:
             -Dgles1=disabled -Dgles2=disabled -Dzstd=disabled -Dexpat=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
             -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
-          ninja -C "$BUILD" -j"$JOBS" src/amd/vulkan/libvulkan_radeon.dylib
-      - name: Repack as OneiOSRadeonMetal.bundle and OneiOSRadeonMetal.gpuaddon
-        run: |
-          set -euo pipefail
-          TOOL=tools/oneios-tool/target/release/oneios-tool
-          B=out/m1s-gpu/OneiOSRadeonMetal.bundle
-          rm -rf out/m1s-gpu && mkdir -p out/m1s-gpu
-          cp -R out/userland/NativeAdrenoMetal.bundle "$B"
-          mv "$B/NativeAdrenoMetal" "$B/OneiOSRadeonMetal"
-          cp out/radv-ios/build/src/amd/vulkan/libvulkan_radeon.dylib "$B/libvulkan_freedreno.dylib"
-          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
-          "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/libvulkan_freedreno.dylib"
-          "$TOOL" ios macho-check --arch arm64e "$B/OneiOSRadeonMetal" "$B/libvulkan_freedreno.dylib"
-          "$TOOL" ios gpuaddon "$B" out/m1s-gpu/OneiOSRadeonMetal.gpuaddon
-          ls -lh out/m1s-gpu/ out/m1s-gpu/OneiOSRadeonMetal.bundle/
+          ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
+          mkdir -p out/artifact
+          cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" out/artifact/
+          ls -lh out/artifact/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: m1s-gpu-24B156
+          name: radv-m1s-arm64e
           if-no-files-found: warn
-          retention-days: 14
-          path: |
-            out/m1s-gpu/
-            metal-build.log
+          retention-days: 7
+          path: out/artifact/
