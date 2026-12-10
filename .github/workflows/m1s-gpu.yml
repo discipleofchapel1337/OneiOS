@@ -49,13 +49,10 @@ jobs:
           scripts/setup/ios-toolchain.sh || true
       - name: Add OneiOSRadeonMetalDevice subclass to NativeAdrenoMetalPlugin.mm
         run: |
-          cat <<'OBJC' >> drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm
-
-          @interface OneiOSRadeonMetalDevice : NativeAdrenoMetalDevice
-          @end
-          @implementation OneiOSRadeonMetalDevice
-          @end
-          OBJC
+          f=$(find external drivers -name NativeAdrenoMetalPlugin.mm 2>/dev/null | head -1)
+          echo "Patching $f"
+          [ -n "$f" ] && [ -f "$f" ]
+          printf '\n@interface OneiOSRadeonMetalDevice : NativeAdrenoMetalDevice\n@end\n@implementation OneiOSRadeonMetalDevice\n@end\n' >> "$f" 
       - name: Build metal2vulkan-rt bundle for iPhone18,2 24B156
         timeout-minutes: 120
         env:
