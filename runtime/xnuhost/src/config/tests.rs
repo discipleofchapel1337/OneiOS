@@ -1876,8 +1876,12 @@ fn host_device() {
     let c = rig.finish(Some(&props), None, None).unwrap();
     assert!(
         c.host == find("galaxy-s26-exynos")
-            && c.gpu == Gpu::TwoD
+            && c.gpu == Gpu::Auto
             && c.panel_fallback == Some(PanelMode { width: 1080, height: 2340, hz: 120 })
+            && (c.width, c.height, c.scale, c.hz) == (720, 1560, 2, 60)
+            && c.cpu_pin == CpuPin::On
+            && c.memory_class == MemoryClass::Auto
+            && (c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms) == (Some(320), 60_000)
             && c.hw.choose(Bridge::Haptics, Backend::Unset).0 == Backend::Treble
             && c.hw.fallback_allowed()
             && c.session_mode == SessionMode::Hosted

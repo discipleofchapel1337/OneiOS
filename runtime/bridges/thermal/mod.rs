@@ -402,11 +402,11 @@ impl Group {
         // (and hides real spikes).
         if kind.starts_with("cpu-hw-trip-") {
             None
-        } else if kind.starts_with("cpu-") || kind.starts_with("cpuss-") {
+        } else if kind.starts_with("cpu-") || kind.starts_with("cpuss-") || kind.starts_with("CPUCL") {
             Some(Group::Cpu)
         } else if kind.starts_with("gpuss-") {
             Some(Group::Gpu)
-        } else if kind == "ddr" {
+        } else if kind == "ddr" || kind == "MIF" {
             Some(Group::Ddr)
         } else if kind == "xo-therm" {
             Some(Group::Xo)

@@ -25,4 +25,4 @@ ram = "auto"
 [gpu]
 # [S] No Qualcomm /dev/kgsl-3d0 on Exynos; force virtio-gpu 2D fallback until
 # Xclipse/amdgpu Vulkan/virgl path is verified on hardware.
-backend = "2d"
+backend = "auto"
