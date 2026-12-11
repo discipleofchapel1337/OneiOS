@@ -2045,12 +2045,13 @@ The `blk.rs` flush counts and times count every `fdatasync`, whichever side (vCP
   superseding any untaken or in-flight-popped older `DrmJob` (keeping its damage rect and retiring its flush) so an
   older BGRA UI frame can never flash over a newer half-float (Camera/HDR) or 2D frame. One copy a frame either way,
   and the flush never waits for a vblank. Since 2026-12-10 the copy thread also hashes the guest's scanout in 64x64
-  tiles (`virtio_gpu::blob_tile_hashes`: one pass over the blob, the row padding left out of the hash) and compares
-  them with the frame it last put on the panel: the guest's flush rectangle is only a hint (SurfaceFlinger flushes the
-  whole scanout for a moving clock). A frame that changes nothing is neither copied nor flipped (its flush is still
-  answered, and the 10 s line counts it as skipped), a local change copies only its tiles (`display/damage.rs`
-  `DamageSet`: at most 8 rectangles, touching ones merged, beyond that the box of them all), and each buffer still
-  takes the union of the damage since it was last written, so a buffer that missed frames is brought up to date. A
+  tiles (`virtio_gpu::blob_tile_hashes`, excluding row padding and splitting eligible frames across the four copy-pool
+  threads). The guest's flush rectangle is only a hint. With a valid baseline, an identical hashed frame is neither
+  copied nor flipped (its flush is still answered and counted as skipped); local changes copy only their tiles
+  (`display/damage.rs`). Each target buffer takes the union of damage since it was last written. If at least half the
+  frame is dirty and the gap is under 40 ms, the next 24 close-spaced frames bypass hashing and take the whole-frame
+  path even if their pixels are identical. A gap of 40 ms or more ends the bypass early. The first successful hashed
+  frame after bypass is copied whole to rebuild the baseline before the next tile comparison. A
   synchronous `drm_sync_frame` (console, 2D, Camera) bumps `Drm::damage_epoch` and costs the next copied frame one
   whole-frame copy; so does the last step down to `DIRTYFB`, because the frame that step drops was never shown. The
   same 10 s line ends with `damage: N% copied, M frames skipped`, and `DIRTYFB` copies the stale set rectangle by
