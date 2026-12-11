@@ -31,8 +31,14 @@ set_() { awk -v k="$1" 'index($0, k "=") != 1' "$T/props" > "$T/props.$$"; echo 
 # (logged once init is done with it: a check that sees the line sees its effects)
 L="$1 $2"; trap 'echo "$L" >> "$T/log/setprop"' EXIT
 case "$1" in
-  ctl.start) set_ "init.svc.$2" running ;;
-  ctl.stop) set_ "init.svc.$2" stopped ;;
+  ctl.start)
+    set_ "init.svc.$2" running
+    if [ "$2" = adbd ] && [ ! -e "$T/.fake/delay-ffs-ready" ]; then
+      set_ sys.usb.ffs.ready 1
+    fi ;;
+  ctl.stop)
+    set_ "init.svc.$2" stopped
+    [ "$2" = adbd ] && set_ sys.usb.ffs.ready 0 ;;
   sys.usb.config)
     set_ "$1" "$2"
     [ -e "$T/.fake/no-usb-init" ] && exit 0
@@ -53,6 +59,22 @@ echo "\$1" >> "\$ONEIOS_TEST_ROOT/log/sleep"
 if [ -e "\$ONEIOS_TEST_ROOT/.fake/bounce-once" ] && [ "\$(cat "\$ONEIOS_TEST_ROOT/sys/class/power_supply/usb/online" 2>/dev/null)" = 1 ]; then
   rm -f "\$ONEIOS_TEST_ROOT/.fake/bounce-once"
   echo 0 > "\$ONEIOS_TEST_ROOT/sys/class/power_supply/usb/online"
+fi
+if [ -e "\$ONEIOS_TEST_ROOT/.fake/delay-ffs-ready" ]; then
+  _adbd=\$(awk -v k="init.svc.adbd" 'index(\$0, k "=") == 1 { v = substr(\$0, length(k) + 2) } END { print v }' "\$ONEIOS_TEST_ROOT/props" 2>/dev/null)
+  if [ "\$_adbd" = running ]; then
+    [ ! -s "\$ONEIOS_TEST_ROOT/config/usb_gadget/g1/UDC" ] || touch "\$ONEIOS_TEST_ROOT/.fake/premature-udc-bind"
+    _rem=\$(cat "\$ONEIOS_TEST_ROOT/.fake/delay-ffs-ready" 2>/dev/null)
+    _rem=\$((\${_rem:-1} - 1))
+    if [ "\$_rem" -le 0 ]; then
+      rm -f "\$ONEIOS_TEST_ROOT/.fake/delay-ffs-ready"
+      awk -v k="sys.usb.ffs.ready" 'index(\$0, k "=") != 1' "\$ONEIOS_TEST_ROOT/props" > "\$ONEIOS_TEST_ROOT/props.\$\$"
+      echo "sys.usb.ffs.ready=1" >> "\$ONEIOS_TEST_ROOT/props.\$\$"
+      mv "\$ONEIOS_TEST_ROOT/props.\$\$" "\$ONEIOS_TEST_ROOT/props"
+    else
+      echo "\$_rem" > "\$ONEIOS_TEST_ROOT/.fake/delay-ffs-ready"
+    fi
+  fi
 fi
 exec $(command -v sleep) 0.02
 SH
@@ -245,12 +267,17 @@ SH
   check "usb re-arm (config lost adb): falls back to One UI's saved config" 0 "falling back to One UI's 'sec_charging,adb'" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
   [ "$(setprops)" = "sys.usb.config none|sys.usb.config sec_charging,adb|" ] && [ "$(prop sys.usb.state)" = sec_charging,adb ] &&
     ok "usb re-arm (config lost adb): restored and re-armed sec_charging,adb" || bad "usb re-arm (fallback)" "$(setprops)"
-  # Gadget HAL phone (.fake/no-usb-init): explicitly calls ctl.stop adbd, ctl.start adbd, and writes UDC
+  # Gadget HAL phone (.fake/no-usb-init): clears ffs.ready on ctl.stop adbd, delays ffs.ready after ctl.start adbd,
+  # and verifies UDC stays unbound until fresh readiness returns.
   setp sys.usb.config sec_charging,adb; setp sys.usb.state sec_charging,adb; setp init.svc.adbd running; setp sys.usb.ffs.ready 1
-  : > "$U/config/usb_gadget/g1/UDC"; touch "$U/.fake/no-usb-init"; rm -f "$U/log/setprop"
+  : > "$U/config/usb_gadget/g1/UDC"; touch "$U/.fake/no-usb-init"; rm -f "$U/log/setprop" "$U/.fake/premature-udc-bind"
+  echo 2 > "$U/.fake/delay-ffs-ready"
   check "usb re-arm (HAL): stops and restarts adbd and binds UDC" 0 "usb: re-arm: UDC $CTRL written" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
-  [ "$(setprops)" = "sys.usb.config none|ctl.stop adbd|sys.usb.config sec_charging,adb|ctl.start adbd|" ] && grep -qx "$CTRL" "$U/config/usb_gadget/g1/UDC" &&
-    ok "usb re-arm (HAL): explicit ctl.stop/ctl.start adbd and UDC bind" || bad "usb re-arm (HAL)" "$(setprops)"
+  [ "$(setprops)" = "sys.usb.config none|ctl.stop adbd|sys.usb.config sec_charging,adb|ctl.start adbd|" ] &&
+    [ ! -e "$U/.fake/delay-ffs-ready" ] && [ ! -e "$U/.fake/premature-udc-bind" ] &&
+    [ "$(prop sys.usb.ffs.ready)" = 1 ] && grep -qx "$CTRL" "$U/config/usb_gadget/g1/UDC" &&
+    ok "usb re-arm (HAL): explicit ctl.stop/ctl.start adbd and UDC bind waits for fresh ffs.ready" ||
+    bad "usb re-arm (HAL)" "$(setprops); delay=$(cat "$U/.fake/delay-ffs-ready" 2>/dev/null); prem=$(test -e "$U/.fake/premature-udc-bind" && echo yes || echo no); ffs=$(prop sys.usb.ffs.ready)"
   # USB debugging OFF: does nothing
   props; printf '%s\n' "sys.usb.config=sec_charging" "sys.usb.state=sec_charging" "persist.sys.usb.config=sec_charging" "sys.usb.controller=$CTRL" "init.svc.adbd=stopped" > "$U/props"
   run_sw --usb-save > /dev/null 2>&1; rm -f "$U/log/setprop"
