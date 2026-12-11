@@ -40,7 +40,10 @@ fn run(socket: BorrowedFd<'_>) -> io::Result<()> {
                 SOURCE | DEST if got.fds.len() == 1 && b != 0 && b <= MAX_BYTES => {
                     let slots: &mut [_] = if op == SOURCE { &mut src } else { &mut dst };
                     let slot = slots.get_mut(a as usize).ok_or("invalid GPU import slot")?;
-                    let buffer = blit.import(got.fds.pop().unwrap(), u64::from(b), op == SOURCE)?;
+                    let kind = if op == SOURCE { "source" } else { "destination" };
+                    let buffer = blit
+                        .import(got.fds.pop().unwrap(), u64::from(b), op == SOURCE)
+                        .map_err(|reason| format!("Vulkan {kind} import, slot {a}: {reason}"))?;
                     *slot = Some((buffer, b));
                     Ok(())
                 }

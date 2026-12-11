@@ -1790,11 +1790,21 @@ fn drm_blit_requires_a_complete_native_linear_frame() {
     let pitch = 5888;
     let offset = 4096;
     let end = offset + (native.1 - 1) * pitch + native.0 * 4;
-    assert_eq!(drm_blit_layout(native, native, offset.into(), pitch, [4096, end - 4096]), Some(offset));
+    assert_eq!(
+        drm_blit_layout(native, native, offset.into(), pitch, [4096, end - 4096]),
+        Some((offset, u64::from(end)))
+    );
     assert_eq!(drm_blit_layout(native, native, offset.into(), pitch, [end - 1]), None);
     assert_eq!(drm_blit_layout(native, (1080, 2340), 0, pitch, [end]), None);
     assert_eq!(drm_blit_layout(native, native, 1, pitch, [end]), None);
     assert_eq!(drm_blit_layout(native, native, 0, 5756, [end]), None);
     assert_eq!(drm_blit_layout(native, native, 1u64 << 32, pitch, [end]), None);
     assert_eq!(drm_blit_layout(native, native, 0, pitch, [65 << 20]), None);
+}
+
+#[test]
+fn packed_visible_span_excludes_padding_after_last_row() {
+    assert_eq!(drm_frame_span((1080, 2340), 0, 4352, 10186752), Some(10183648));
+    assert!(drm_frame_span((1080, 2340), 0, 4352, 10183647).is_none());
+    assert_eq!(drm_frame_span((2, 2), 64, 16, 4096), Some(88));
 }

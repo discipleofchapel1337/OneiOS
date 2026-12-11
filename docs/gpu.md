@@ -1157,6 +1157,9 @@ damaged part of the scanout, without downscaling. The main `xnuhost` stays stati
 passes the guest DMA-BUF and KMS PRIME buffer once per import, then only slot IDs and geometry;
 pixels never traverse the socket. This only applies to native-size 32-bit atomic DRM Takeover
 on a Qualcomm Vulkan driver with DMA-BUF import support for both buffers.
+The worker uses the visible pixel span for the Vulkan buffer and the exported DMA-BUF length for
+its backing allocation. If Vulkan requires more bytes than the DMA-BUF provides, it reports the
+source or destination slot, span, actual allocation, required bytes and alignment, then falls back.
 
 xnuhost waits for transfer completion before queuing the buffer to KMS and answering the guest
 flush. If startup, import, or a safely completed copy fails, it uses the existing CPU path. If

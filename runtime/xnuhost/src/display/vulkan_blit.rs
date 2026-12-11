@@ -2,10 +2,33 @@
 //! Transfer-only Vulkan copy into an existing KMS buffer. This never presents a framebuffer itself.
 use ash::{vk, Device, Entry, Instance};
 use std::ffi::CStr;
-use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, String>;
+
+fn dmabuf_size(fd: BorrowedFd<'_>) -> Result<u64> {
+    let raw = fd.as_raw_fd();
+    // SAFETY: DMA-BUF exposes its allocation length via SEEK_END(0).
+    let length = unsafe { libc::lseek(raw, 0, libc::SEEK_END) };
+    if length < 0 {
+        return Err(format!("could not query DMA-BUF size: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: restore the DMA-BUF's conventional seek position.
+    if unsafe { libc::lseek(raw, 0, libc::SEEK_SET) } != 0 {
+        return Err(format!("could not reset DMA-BUF position: {}", std::io::Error::last_os_error()));
+    }
+    Ok(length as u64)
+}
+
+fn allocation_size(logical: u64, backing: u64, required: u64, alignment: u64) -> Result<u64> {
+    if logical == 0 || logical > backing || required > backing || backing > u64::from(super::blit_wire::MAX_BYTES) {
+        return Err(format!(
+            "DMA-BUF size mismatch: image span {logical} bytes, allocation {backing} bytes, Vulkan requires {required} bytes (alignment {alignment})"
+        ));
+    }
+    Ok(backing)
+}
 
 pub(super) struct Buffer {
     dev: Arc<Device>,
@@ -143,6 +166,8 @@ impl Blit {
     }
 
     pub(super) fn import(&self, fd: OwnedFd, bytes: u64, source: bool) -> Result<Buffer> {
+        let backing = dmabuf_size(fd.as_fd())?;
+        allocation_size(bytes, backing, bytes, 0)?;
         // SAFETY: fd is a live DMA-BUF. Vulkan takes its ownership only after successful allocation.
         unsafe {
             let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
@@ -154,9 +179,7 @@ impl Blit {
                 .map_err(|e| format!("Vulkan buffer: {e}"))?;
             let memory = (|| {
                 let req = self.dev.get_buffer_memory_requirements(handle);
-                if req.size > bytes {
-                    return Err("Vulkan buffer alignment exceeds DMA-BUF length".to_owned());
-                }
+                let allocation = allocation_size(bytes, backing, req.size, req.alignment)?;
                 let mut props = vk::MemoryFdPropertiesKHR::default();
                 self.mem
                     .get_memory_fd_properties(
@@ -179,7 +202,7 @@ impl Blit {
                     .dev
                     .allocate_memory(
                         &vk::MemoryAllocateInfo::default()
-                            .allocation_size(bytes)
+                            .allocation_size(allocation)
                             .memory_type_index(index)
                             .push_next(&mut import)
                             .push_next(&mut dedicated),
@@ -322,6 +345,14 @@ pub(super) fn regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binds_the_real_allocation_without_overstating_it() {
+        assert_eq!(allocation_size(9000, 16384, 12288, 4096), Ok(16384));
+        assert!(allocation_size(9000, 12288, 16384, 4096).unwrap_err().contains("Vulkan requires 16384 bytes"));
+        assert!(allocation_size(9000, 8192, 8192, 4096).is_err());
+        assert!(allocation_size(0, 8192, 8192, 4096).is_err());
+    }
 
     #[test]
     fn packed_native_rows_use_one_copy_without_overrunning() {

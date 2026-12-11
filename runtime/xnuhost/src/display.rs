@@ -4473,7 +4473,7 @@ enum DrmGpuBlit {
 struct DrmGpuImports {
     worker: blit_worker::Worker,
     destinations: Vec<u32>,
-    sources: Vec<(crate::virtio_gpu::BlobEntries, usize)>,
+    sources: Vec<(crate::virtio_gpu::BlobEntries, u64, usize)>,
 }
 
 impl DrmGpuBlit {
@@ -4485,7 +4485,7 @@ impl DrmGpuBlit {
             let c = client(d);
             (c.ram_fd, c.ram_phys, c.ram_size)
         };
-        let Some(offset) =
+        let Some((offset, src_bytes)) =
             drm_blit_layout(job.size, job.size, job.offset, job.stride, job.entries.iter().map(|e| e.length))
         else {
             return false;
@@ -4493,7 +4493,9 @@ impl DrmGpuBlit {
         if ram_fd < 0 {
             return false;
         }
-        let src_len: u64 = job.entries.iter().map(|e| u64::from(e.length)).sum();
+        let Some(dst_bytes) = drm_frame_span(job.size, 0, view.stride, target.len) else {
+            return false;
+        };
         if matches!(self, Self::Unopened) {
             match blit_worker::Worker::open(&d.runtime) {
                 Ok(worker) => {
@@ -4518,25 +4520,29 @@ impl DrmGpuBlit {
                 }
                 let fd =
                     kms::export_buffer(target.drm_fd, target.handle).map_err(|e| format!("KMS PRIME export: {e}"))?;
-                dev.worker.import(fd, target.len, i, false)?;
+                dev.worker.import(fd, dst_bytes, i, false)?;
                 dev.destinations.push(target.fb);
                 i
             };
-            let src = if let Some(i) = dev.sources.iter().position(|(entries, _)| Arc::ptr_eq(entries, &job.entries)) {
-                dev.sources.remove(i).1
+            let src = if let Some(i) = dev
+                .sources
+                .iter()
+                .position(|(entries, bytes, _)| *bytes == src_bytes && Arc::ptr_eq(entries, &job.entries))
+            {
+                dev.sources.remove(i).2
             } else {
                 let i = if dev.sources.len() == blit_wire::SOURCE_SLOTS {
-                    dev.sources.remove(0).1
+                    dev.sources.remove(0).2
                 } else {
                     dev.sources.len()
                 };
                 let fd = crate::gpu3d::udmabuf_for_scanout(ram_fd, phys, size, &job.entries)
                     .map_err(|e| format!("guest DMA-BUF: {e}"))?;
-                dev.worker.import(fd, src_len, i, true)?;
+                dev.worker.import(fd, src_bytes, i, true)?;
                 i
             };
             dev.worker.copy(src, dst, rect, offset, job.stride, view.stride)?;
-            dev.sources.push((job.entries.clone(), src));
+            dev.sources.push((job.entries.clone(), src_bytes, src));
             Ok::<(), String>(())
         })();
         if let Err(why) = result {
@@ -4548,6 +4554,23 @@ impl DrmGpuBlit {
     }
 }
 
+/// Last visible pixel's exclusive byte position. The Vulkan buffer needs
+/// this much addressable data, not unused padding at the end of the DMA-BUF.
+fn drm_frame_span((width, height): (u32, u32), offset: u32, pitch: u32, allocated: u64) -> Option<u64> {
+    let row = width.checked_mul(4)?;
+    if row == 0
+        || height == 0
+        || pitch < row
+        || (offset | pitch) & 3 != 0
+        || allocated > u64::from(blit_wire::MAX_BYTES)
+    {
+        return None;
+    }
+    let span =
+        (u64::from(height - 1) * u64::from(pitch)).checked_add(u64::from(offset))?.checked_add(u64::from(row))?;
+    (span <= allocated).then_some(span)
+}
+
 /// Admit only a native-resolution 32-bit scanout that fits in a single bounded buffer. The DRM mailbox accepts
 /// only the byte layout shared by BGRX8 and BGRA8; the KMS XRGB framebuffer ignores the alpha byte.
 fn drm_blit_layout(
@@ -4556,16 +4579,13 @@ fn drm_blit_layout(
     offset: u64,
     stride: u32,
     lengths: impl IntoIterator<Item = u32>,
-) -> Option<u32> {
-    let (width, height) = size;
-    let row = width.checked_mul(4)?;
-    let offset = u32::try_from(offset).ok()?;
-    if size != panel || row == 0 || height == 0 || stride < row || (offset | stride) & 3 != 0 {
+) -> Option<(u32, u64)> {
+    if size != panel {
         return None;
     }
-    let end = u64::from(offset) + u64::from(height - 1) * u64::from(stride) + u64::from(row);
+    let offset = u32::try_from(offset).ok()?;
     let len = lengths.into_iter().try_fold(0u64, |sum, n| sum.checked_add(u64::from(n)))?;
-    (end <= len && len <= 64 * 1024 * 1024).then_some(offset)
+    Some((offset, drm_frame_span(size, offset, stride, len)?))
 }
 
 /// The DRM copy thread: takes the posted frame (asleep on drm_job_posted while there is none), copies it into the
