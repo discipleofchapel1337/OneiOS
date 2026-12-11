@@ -247,6 +247,7 @@ struct InFlight {
     buf: usize,
     seq: u64,
     since_us: i64,
+    late_reported: bool,
     /// Optional `sync_file` fence (`RETIRE_FENCE` / `OUT_FENCE_PTR`), wrapped in `Arc<OwnedFd>` so `drm_events_main`
     /// can clone a strong ref before `poll(2)` without risking an fd-reuse race if another thread retires it.
     fence: Option<Arc<OwnedFd>>,
@@ -272,6 +273,8 @@ struct Chain {
     /// FIFO queue of in-flight commits (`inflight[0]` is oldest, `inflight[inflight_len - 1]` is newest).
     inflight: [Option<InFlight>; MAX_INFLIGHT],
     inflight_len: usize,
+    /// A newer atomic ioctl failed, but earlier accepted commits still control their slots.
+    drain_before_fallback: bool,
     /// true when the most recent submit hit EBUSY and waits for either `BUSY_RETRY_MS` or an in-flight retirement.
     pending_busy: bool,
     busy_since_us: i64,
@@ -303,6 +306,7 @@ impl Chain {
             submitting: None,
             inflight: Default::default(),
             inflight_len: 0,
+            drain_before_fallback: false,
             pending_busy: false,
             busy_since_us: 0,
             flip_seq: 0,
@@ -377,7 +381,11 @@ impl Chain {
 
     /// Whether `drm_events_main` has a `ready` buffer and an available commit slot right now.
     fn can_submit(&self) -> bool {
-        self.ready.is_some() && self.submitting.is_none() && !self.pending_busy && self.inflight_len < self.max_inflight
+        self.ready.is_some()
+            && self.submitting.is_none()
+            && !self.pending_busy
+            && !self.drain_before_fallback
+            && self.inflight_len < self.max_inflight
     }
 
     /// Pops the waiting `ready` buffer and reserves it as `submitting` so `drm_events_main` can drop `Mutex<Drm>`
@@ -436,6 +444,21 @@ impl Chain {
         }
     }
 
+    fn finish_submit_atomic_failed(&mut self, b: usize) {
+        self.finish_submit_requeue(b);
+        self.drain_before_fallback = true;
+    }
+
+    /// Do not cross from atomic to legacy while the driver still holds atomic framebuffers.
+    fn take_atomic_fallback(&mut self) -> bool {
+        if !self.drain_before_fallback || self.inflight_len != 0 {
+            return false;
+        }
+        self.drain_before_fallback = false;
+        self.set_max_inflight(1);
+        true
+    }
+
     /// Legacy test helper: returns `Some(b)` if submittable immediately, else parks in `ready`.
     #[cfg(test)]
     fn written(&mut self, b: usize) -> Option<usize> {
@@ -461,7 +484,8 @@ impl Chain {
     /// A commit to `b` was queued with sequence `seq` and optional sync_file `fence`.
     fn flipped_commit(&mut self, b: usize, seq: u64, now_us: i64, fence: Option<Arc<OwnedFd>>) {
         debug_assert!(self.inflight_len < MAX_INFLIGHT);
-        self.inflight[self.inflight_len] = Some(InFlight { buf: b, seq, since_us: now_us, fence });
+        self.inflight[self.inflight_len] =
+            Some(InFlight { buf: b, seq, since_us: now_us, late_reported: false, fence });
         self.inflight_len += 1;
         self.pending_busy = false;
         self.busy_since_us = 0;
@@ -486,12 +510,11 @@ impl Chain {
     }
 
     /// Whether a legacy `DRM_EVENT_FLIP_COMPLETE` carrying `seq` (`user_data`) completes the current pending state.
-    /// A stale event from an earlier overdue flip (`seq < oldest.seq`) is ignored so it never frees a buffer still
-    /// scanning out. During EBUSY backoff with no tracked flip, any flip event indicates the blocking commit finished.
+    /// An event for another sequence is ignored so it never frees a buffer still scanning out. During EBUSY backoff with no tracked flip, any flip event indicates the blocking commit finished.
     fn accept_flip_event(&self, seq: u64) -> bool {
         if self.inflight_len > 0 {
             let oldest_seq = self.inflight[0].as_ref().map_or(0, |f| f.seq);
-            seq >= oldest_seq
+            seq == oldest_seq
         } else {
             self.pending_busy
         }
@@ -526,8 +549,14 @@ impl Chain {
     }
 
     /// Retires the oldest in-flight commit if its sequence is `<= seq` (FIFO order on a single CRTC).
-    /// Poll errors/HUP can release the buffers as before but cannot confirm a presentation.
+    /// A later confirmed commit on this CRTC proves earlier buffers are no longer in use,
+    /// but a failed or untracked fence proves nothing about buffer ownership.
     fn retire_up_to_seq(&mut self, seq: u64, signalled_seqs: &[u64]) -> Option<InFlight> {
+        if !signalled_seqs.contains(&seq)
+            || !self.inflight[..self.inflight_len].iter().flatten().any(|inf| inf.seq == seq)
+        {
+            return None;
+        }
         let oldest_seq = self.inflight[0].as_ref()?.seq;
         if oldest_seq > seq {
             return None;
@@ -539,12 +568,13 @@ impl Chain {
         }
     }
 
-    /// Drops all in-flight commits and their held `OwnedFd` fences (used on close or permanent atomic fallback).
+    /// Drops the fence handles at shutdown, when this chain can no longer recycle buffers.
     fn clear_inflight(&mut self) {
         for slot in self.inflight.iter_mut() {
             *slot = None;
         }
         self.inflight_len = 0;
+        self.drain_before_fallback = false;
         self.pending_busy = false;
         self.busy_since_us = 0;
     }
@@ -577,23 +607,37 @@ impl Chain {
             let left = self.busy_since_us + BUSY_RETRY_MS as i64 * 1000 - now_us;
             best = Some(left);
         }
-        if self.inflight_len > 0 {
-            if let Some(oldest) = self.inflight[0].as_ref() {
-                let left = oldest.since_us + FLIP_WAIT_MS as i64 * 1000 - now_us;
-                best = Some(best.map_or(left, |cur| cur.min(left)));
-            }
+        if let Some(left) = self.oldest_inflight_left_us(now_us) {
+            best = Some(best.map_or(left, |cur| cur.min(left)));
         }
         best
     }
 
-    /// Microseconds remaining until the oldest in-flight commit's `FLIP_WAIT_MS` deadline (for buffer-wait in `begin`).
+    /// Until the oldest in-flight commit is first counted late, or must abort the session.
     fn oldest_inflight_left_us(&self, now_us: i64) -> Option<i64> {
         let oldest = self.inflight[0].as_ref()?;
-        Some(oldest.since_us + FLIP_WAIT_MS as i64 * 1000 - now_us)
+        let deadline = if oldest.late_reported { FLIP_LOST_MS } else { FLIP_WAIT_MS };
+        Some(oldest.since_us + i64::from(deadline) * 1000 - now_us)
     }
 
+    #[cfg(test)]
     fn oldest_inflight_overdue(&self, now_us: i64) -> bool {
         self.oldest_inflight_left_us(now_us).is_some_and(|left| left <= 0)
+    }
+
+    fn note_late(&mut self, now_us: i64) -> u64 {
+        let mut late = 0;
+        for inf in self.inflight[..self.inflight_len].iter_mut().flatten() {
+            if !inf.late_reported && now_us - inf.since_us >= i64::from(FLIP_WAIT_MS) * 1000 {
+                inf.late_reported = true;
+                late += 1;
+            }
+        }
+        late
+    }
+
+    fn completion_lost(&self, now_us: i64) -> bool {
+        self.inflight[0].as_ref().is_some_and(|inf| now_us - inf.since_us >= i64::from(FLIP_LOST_MS) * 1000)
     }
 
     fn busy_overdue(&self, now_us: i64) -> bool {
@@ -2551,10 +2595,48 @@ mod kms {
         Ok(target)
     }
 
+    // Linux sync_file UAPI. POLLIN includes fences which completed with an
+    // error, so only a successful status proves this scanout completed.
+    #[repr(C)]
+    #[derive(Default)]
+    struct SyncFileInfo {
+        name: [u8; 32],
+        status: i32,
+        flags: u32,
+        num_fences: u32,
+        pad: u32,
+        fences_ptr: u64,
+    }
+
+    const SYNC_FILE_INFO: u32 = xh_core::ioctl::iowr(b'>', 4, std::mem::size_of::<SyncFileInfo>());
+    const _: () = assert!(SYNC_FILE_INFO == 0xc038_3e04);
+
+    pub fn fence_completed(fd: RawFd) -> bool {
+        fence_completed_by(|| {
+            // Zero num_fences asks only for summary status (no fence array copy).
+            let mut info = SyncFileInfo::default();
+            if call(fd, SYNC_FILE_INFO, &mut info) {
+                Ok(info.status)
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+    }
+
+    pub(super) fn fence_completed_by(mut query: impl FnMut() -> std::io::Result<i32>) -> bool {
+        loop {
+            match query() {
+                Ok(status) => return status == 1,
+                Err(err) if err.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Submits a non-blocking fence-tracked atomic flip (`RETIRE_FENCE` with `ATOMIC_ALLOW_MODESET | ATOMIC_NONBLOCK`
     /// = `0x600` on Qualcomm `msm_drm`, matching `libsdedrm.so`, or `OUT_FENCE_PTR` with `ATOMIC_NONBLOCK`).
     /// Returns the kernel-created `sync_file` as an `OwnedFd`.
-    pub fn atomic_flip_fence(raw: RawFd, target: AtomicTarget, fb: u32) -> Result<OwnedFd, std::io::Error> {
+    pub fn atomic_flip_fence(raw: RawFd, target: AtomicTarget, fb: u32) -> Result<Option<OwnedFd>, std::io::Error> {
         // 8-byte stack slot initialized to -1: safe whether the kernel writes 32-bit `int` or 64-bit `s64`.
         let mut fence_slot: i64 = -1;
         let mut arrays = build_flip_arrays(target, fb, (&mut fence_slot as *mut i64) as u64);
@@ -2582,13 +2664,11 @@ mod kms {
         }
         let fd = fence_slot as i32;
         if fd < 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("atomic {} returned invalid fence fd {}", target.desc(), fd),
-            ));
+            // The ioctl accepted the commit despite omitting its completion fence.
+            return Ok(None);
         }
         // SAFETY: `fd` is a newly created sync_file descriptor returned by `DRM_IOCTL_MODE_ATOMIC`.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
     /// Submits a non-blocking `ATOMIC_NONBLOCK | PAGE_FLIP_EVENT` flip (fallback on drivers without `RETIRE_FENCE` or
@@ -3515,9 +3595,10 @@ fn drm_init(c: &Config) -> Result<Drm, ()> {
     Err(())
 }
 
-/// How long a queued PAGE_FLIP may take before it is taken as done (counted as late). 50 ms avoids false overdues
-/// when an LTPO command-mode panel wakes from low idle refresh.
+/// Count a commit as late, but never infer ownership transfer from elapsed time.
 const FLIP_WAIT_MS: i32 = 50;
+/// Give a late completion time to arrive, then return to Android without reusing either pinned buffer.
+const FLIP_LOST_MS: i32 = 1000;
 /// How long an EBUSY backoff waits before retrying PAGE_FLIP (half a 120 Hz frame, instead of stalling FLIP_WAIT_MS).
 const BUSY_RETRY_MS: i32 = 4;
 
@@ -3548,6 +3629,7 @@ struct PendingCommit {
 
 enum CommitResult {
     AtomicFenceOk(Arc<OwnedFd>),
+    AtomicMissingFence,
     FlipOk,
     SetCrtcOk,
     Busy,
@@ -3567,7 +3649,8 @@ fn drm_commit_unlocked(raw: RawFd, c: PendingCommit) -> CommitResult {
             };
             if target.uses_fence() {
                 match kms::atomic_flip_fence(raw, target, c.fb) {
-                    Ok(fd) => CommitResult::AtomicFenceOk(Arc::new(fd)),
+                    Ok(Some(fd)) => CommitResult::AtomicFenceOk(Arc::new(fd)),
+                    Ok(None) => CommitResult::AtomicMissingFence,
                     Err(e) if e.raw_os_error() == Some(libc::EBUSY) => CommitResult::Busy,
                     Err(e) => CommitResult::Failed(e),
                 }
@@ -3611,7 +3694,12 @@ fn drm_commit_unlocked(raw: RawFd, c: PendingCommit) -> CommitResult {
             if kms::call(raw, kms::SETCRTC, &mut set) {
                 CommitResult::SetCrtcOk
             } else {
-                CommitResult::Failed(std::io::Error::last_os_error())
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::EBUSY) {
+                    CommitResult::Busy
+                } else {
+                    CommitResult::Failed(e)
+                }
             }
         }
         Present::Dirty => CommitResult::Failed(std::io::Error::new(std::io::ErrorKind::Unsupported, "DIRTYFB")),
@@ -3631,6 +3719,11 @@ fn drm_apply_commit(d: &Display, drm: &mut Drm, c: PendingCommit, result: Commit
         CommitResult::AtomicFenceOk(fence) => {
             drm.chain.finish_submit_ok(c.buf, c.flip_seq, t0, Some(fence));
         }
+        CommitResult::AtomicMissingFence => {
+            // Keep its slot pinned until close, even though we have no way to poll it.
+            drm.chain.finish_submit_ok(c.buf, c.flip_seq, t0, None);
+            drm_abort(drm, "KMS accepted a commit without returning its completion fence");
+        }
         CommitResult::FlipOk => {
             drm.chain.finish_submit_ok(c.buf, c.flip_seq, t0, None);
         }
@@ -3643,12 +3736,8 @@ fn drm_apply_commit(d: &Display, drm: &mut Drm, c: PendingCommit, result: Commit
         }
         CommitResult::Failed(e) => match c.present {
             Present::Atomic => {
-                loge!("display: KMS atomic commit refused ({}): falling back to PAGE_FLIP", e);
-                drm.chain.clear_inflight();
-                drm.chain.set_max_inflight(1);
-                drm.present = Present::Flip;
-                drm.atomic = None;
-                drm.chain.finish_submit_requeue(c.buf);
+                drm.chain.finish_submit_atomic_failed(c.buf);
+                loge!("display: KMS atomic commit refused ({e}): falling back to PAGE_FLIP after outstanding commits complete");
             }
             Present::Flip => {
                 loge!("display: KMS page flip refused ({}): a mode set (SETCRTC) a frame from now on", e);
@@ -3677,13 +3766,19 @@ fn drm_apply_commit(d: &Display, drm: &mut Drm, c: PendingCommit, result: Commit
     }
 }
 
-/// Retires any overdue in-flight commits (`FLIP_WAIT_MS`) and clears expired EBUSY backoffs (`BUSY_RETRY_MS`).
-/// With the drm lock held.
-fn drm_take_overdue(drm: &mut Drm) {
-    let now = now_us();
-    while drm.chain.oldest_inflight_overdue(now) {
-        drm.late += 1;
-        drm.chain.retire_oldest();
+/// Freeze writers before requesting the normal return path: neither a missing
+/// completion nor a broken event source proves which slot the panel owns. The
+/// stop request only wakes the session thread; it does not call display::close here.
+fn drm_abort(drm: &mut Drm, why: &str) {
+    loge!("display: {why}; returning without recycling KMS buffers");
+    drm.closed = true;
+    crate::session::stop(xnuhost_abi::XH_HALT_OFF, 0, why);
+}
+
+fn drm_check_deadlines(drm: &mut Drm, now: i64) {
+    drm.late += drm.chain.note_late(now);
+    if drm.chain.completion_lost(now) {
+        drm_abort(drm, "KMS commit did not report completion within 1 second");
     }
     if drm.chain.busy_overdue(now) {
         drm.chain.pending_busy = false;
@@ -3784,7 +3879,7 @@ fn drm_frame_locked(
         }
         return ok;
     }
-    drm_take_overdue(&mut drm);
+    drm_check_deadlines(&mut drm, now_us());
     let mut waited = false;
     let (b, r) = loop {
         if drm.closed {
@@ -3811,10 +3906,7 @@ fn drm_frame_locked(
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
-            Some(_) => {
-                drm.late += 1;
-                drm.chain.retire_oldest();
-            }
+            Some(_) => drm_check_deadlines(&mut drm, now_us()),
             None => {
                 // Only reachable if `n == 1`; break out of wait to avoid spinning.
                 return false;
@@ -3824,7 +3916,7 @@ fn drm_frame_locked(
     drm.waited += waited as u64;
     let Some(view) = drm.view(&d.frame, b) else { return false };
     let slot = &drm.bufs[b];
-    // A watchdog retirement is not proof that the panel has stopped reading an old slot.
+    // Keep the conservative CPU fallback in KMS windows with late commits.
     let blit_target =
         (drm.present == Present::Atomic && drm.late == 0 && d.frame.width == drm.w && d.frame.height == drm.h)
             .then_some(BlitTarget { drm_fd: drm.fd.as_raw_fd(), fb: slot.fb, handle: slot.handle, len: slot.len });
@@ -3841,7 +3933,10 @@ fn drm_frame_locked(
         drm.chain.failed(b, full);
         return false;
     }
-    drm_take_overdue(&mut drm);
+    drm_check_deadlines(&mut drm, now_us());
+    if drm.closed {
+        return false;
+    }
     let ready_now = drm.chain.queue_ready(b);
     if !ready_now {
         drm.flipped_later += 1;
@@ -3964,6 +4059,10 @@ fn drm_note(drm: &mut Drm) {
 }
 
 fn drm_take_commit(drm: &mut Drm) -> Option<PendingCommit> {
+    if drm.chain.take_atomic_fallback() {
+        drm.present = Present::Flip;
+        drm.atomic = None;
+    }
     if drm.present == Present::Dirty {
         return None;
     }
@@ -3999,7 +4098,7 @@ fn drm_events_main() {
             let uses_fences = drm.present == Present::Atomic && drm.atomic.is_some_and(|t| t.uses_fence());
             let uses_drm_events = drm.present == Present::Flip || (drm.present == Present::Atomic && !uses_fences);
             // Clone `Arc<OwnedFd>` refs before dropping `Mutex<Drm>` so the polled sync_file fds remain open even if
-            // another thread (`drm_take_overdue` or `close`) retires them concurrently.
+            // shutdown removes the fence handles concurrently.
             let mut fences: [Option<(u64, Arc<OwnedFd>)>; MAX_INFLIGHT] = Default::default();
             if uses_fences {
                 for (slot, dst) in drm.chain.inflight[..drm.chain.inflight_len].iter().zip(fences.iter_mut()) {
@@ -4012,12 +4111,13 @@ fn drm_events_main() {
             }
             // If a frame is ready and a commit slot is open, do a non-blocking poll(0) to reap any already-signalled
             // fence or flip event first without sleeping; otherwise wait until a fence/event, wake, or deadline (-1 idle).
-            let timeout = if drm.present != Present::Dirty && drm.chain.can_submit() {
+            let drained_fallback = drm.chain.drain_before_fallback && drm.chain.inflight_len == 0;
+            let timeout = if drm.present != Present::Dirty && (drm.chain.can_submit() || drained_fallback) {
                 0
             } else if drm.present != Present::Dirty {
                 drm.chain
                     .next_deadline_us(now)
-                    .map_or(-1, |left| ((left + 999) / 1000).clamp(0, FLIP_WAIT_MS as i64) as i32)
+                    .map_or(-1, |left| ((left + 999) / 1000).clamp(0, FLIP_LOST_MS as i64) as i32)
             } else {
                 -1
             };
@@ -4036,17 +4136,19 @@ fn drm_events_main() {
         // SAFETY: `p` holds valid fds owned by `d` / `Drm` / `polled_fences` (or -1).
         let n = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout) };
         if n < 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            loge!(
-                "display: the flip thread's poll: {}; flips wait for the next frame from now on",
-                std::io::Error::last_os_error()
-            );
+            let mut drm = lock_drm(m);
+            drm_abort(&mut drm, &format!("KMS event poll failed: {e}"));
+            d.drm_flipped.notify_all();
             return;
         }
         if uses_drm_events && p[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            loge!("display: the DRM descriptor reports an error ({:#x}): the flip thread ends", p[1].revents);
+            let mut drm = lock_drm(m);
+            drm_abort(&mut drm, &format!("KMS event descriptor error ({:#x})", p[1].revents));
+            d.drm_flipped.notify_all();
             return;
         }
         if p[0].revents & libc::POLLIN != 0 {
@@ -4065,15 +4167,18 @@ fn drm_events_main() {
         }
         let mut fence_seq: Option<u64> = None;
         let mut signalled_seqs = [0; MAX_INFLIGHT];
+        let mut bad_fence_seq = None;
         if uses_fences {
             for (i, entry) in polled_fences.iter().enumerate() {
-                if let Some((seq, _)) = entry {
+                if let Some((seq, fd)) = entry {
                     let revents = p[2 + i].revents;
-                    if revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
+                    if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+                        || (revents & libc::POLLIN != 0 && !kms::fence_completed(fd.as_raw_fd()))
+                    {
+                        bad_fence_seq = Some(bad_fence_seq.map_or(*seq, |prev: u64| prev.max(*seq)));
+                    } else if revents & libc::POLLIN != 0 {
                         fence_seq = Some(fence_seq.map_or(*seq, |prev| prev.max(*seq)));
-                        if revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) == libc::POLLIN {
-                            signalled_seqs[i] = *seq;
-                        }
+                        signalled_seqs[i] = *seq;
                     }
                 }
             }
@@ -4103,15 +4208,12 @@ fn drm_events_main() {
                         retired = true;
                     }
                 }
-                while drm.chain.oldest_inflight_overdue(now) {
-                    drm.late += 1;
-                    drm.chain.retire_oldest();
-                    retired = true;
-                }
-                if drm.chain.busy_overdue(now) {
-                    drm.chain.pending_busy = false;
-                    drm.chain.busy_since_us = 0;
-                    retired = true;
+                if let Some(seq) = bad_fence_seq {
+                    if drm.chain.inflight[..drm.chain.inflight_len].iter().flatten().any(|inf| inf.seq == seq) {
+                        drm_abort(&mut drm, "KMS completion fence reports an error");
+                        d.drm_flipped.notify_all();
+                        return;
+                    }
                 }
             } else if still_events {
                 let mut done = false;
@@ -4125,11 +4227,6 @@ fn drm_events_main() {
                             }
                         } else {
                             drm.chain.stale_events += 1;
-                            // Preserve the existing retirement behavior for a later event, without treating it
-                            // as confirmation for a different sequence.
-                            if done {
-                                drm.chain.retire_oldest();
-                            }
                         }
                     } else if done {
                         drm.chain.pending_busy = false;
@@ -4138,21 +4235,12 @@ fn drm_events_main() {
                         drm.chain.unexpected_events += 1;
                     }
                 }
-                if done {
-                    retired = true;
-                } else if drm.chain.oldest_inflight_overdue(now) {
-                    drm.late += 1;
-                    drm.chain.retire_oldest();
-                    retired = true;
-                } else if drm.chain.busy_overdue(now) {
-                    drm.chain.pending_busy = false;
-                    drm.chain.busy_since_us = 0;
-                    retired = true;
-                }
-            } else if drm.chain.busy_overdue(now) {
-                drm.chain.pending_busy = false;
-                drm.chain.busy_since_us = 0;
-                retired = true;
+                retired = done;
+            }
+            drm_check_deadlines(&mut drm, now);
+            if drm.closed {
+                d.drm_flipped.notify_all();
+                return;
             }
             if retired {
                 d.drm_flipped.notify_all();

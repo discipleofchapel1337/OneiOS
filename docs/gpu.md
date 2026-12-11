@@ -1187,6 +1187,16 @@ DRM damage log and measure presented frame gaps as well as copy time. The log se
 its damage percentage includes both. Host tests cover copy
 geometry and the wire format; actual phone support, FPS and temperature gains are unverified.
 
+Takeover keeps the old front and pending KMS buffers out of the copy pool
+until a matching flip event or a positive sync-file completion status proves
+they can be recycled. A readable fence that completed with an error is not proof. The 50 ms late count is diagnostic only; after 1 s without
+completion the runtime returns to Android. This is the same ownership
+rule motivated by [iDroid #149](https://github.com/tiann/iDroid/pull/149),
+applied to KMS rather than Android's image reader. Legacy single-buffer
+`DIRTYFB` remains an in-place fallback for drivers that reject flips and
+mode sets; a busy mode set is retried rather than switching to in-place
+writes. This does not change `display-ack` or the guest-to-host copy protocol.
+
 ## 3. Tests on the PC
 
 `cd runtime && cargo test -p xnuhost -p drm2kgsl-sys` (also part of `runtime/host-tests.sh` and `runtime/build.sh

@@ -590,8 +590,9 @@ fn kms_flip_event_seq_ignores_stale_completion() {
     let (b1, _) = c.begin().unwrap();
     let s1 = c.next_flip_seq();
     c.flipped(b1, s1, 0);
-    // Flip 1 times out and is taken as done; Flip 2 is queued with s2 > s1
-    assert!(c.overdue(FLIP_WAIT_MS as i64 * 1000));
+    // Flip 1 is late, but is not taken as done until its own event arrives.
+    assert_eq!(c.note_late(FLIP_WAIT_MS as i64 * 1000), 1);
+    assert!(c.accept_flip_event(s1));
     assert_eq!(c.flip_done(), None);
     let (b2, _) = c.begin().unwrap();
     let s2 = c.next_flip_seq();
@@ -600,6 +601,7 @@ fn kms_flip_event_seq_ignores_stale_completion() {
     // Stale event from Flip 1 arrives: MUST be ignored so Flip 2 stays pending and front (b1) is not overwritten
     assert!(!c.accept_flip_event(s1));
     assert!(!c.accept_flip_event(0));
+    assert!(!c.accept_flip_event(s2 + 1));
     // Matching event for Flip 2 completes it
     assert!(c.accept_flip_event(s2));
     assert_eq!(c.flip_done(), None);
@@ -1629,29 +1631,112 @@ fn queued_frames_do_not_become_completed_frames() {
     assert!(c.retire_oldest_confirmed().is_some());
     assert_eq!(c.completed, 1);
 
-    // An overdue retirement frees the buffer but is not a completion.
+    // An overdue commit remains outstanding and does not count as a completion.
     c.damage(full);
     let b = c.begin().expect("a free buffer").0;
     let _ = c.written(b);
     let seq = c.next_flip_seq();
     c.flipped_commit(b, seq, 0, None);
-    assert!(c.retire_oldest().is_some());
+    assert_eq!(c.note_late(i64::from(FLIP_WAIT_MS) * 1000), 1);
+    assert!(c.is_busy(b));
     assert_eq!(c.completed, 1);
 
-    // A completion event older than the oldest in-flight commit is stale and must not retire it.
-    c.flipped_commit(0, 10, 0, None);
-    assert!(!c.accept_flip_event(9));
+    // An event for another sequence is stale, even when newer.
+    assert!(!c.accept_flip_event(seq - 1));
+    assert!(!c.accept_flip_event(seq + 1));
 }
 
 #[test]
-fn an_error_or_hangup_releases_a_fence_without_confirming_presentation() {
-    let mut c = Chain::new(3, 64, 64);
+fn kms_timeout_keeps_both_buffers_owned_until_actual_completion() {
+    let mut c = Chain::new(2, 64, 64);
     c.flipped_commit(1, 1, 0, None);
-    assert!(c.retire_up_to_seq(1, &[]).is_some());
-    assert_eq!(c.completed, 0);
-    c.flipped_commit(2, 2, 0, None);
-    assert!(c.retire_up_to_seq(2, &[2]).is_some());
+    let late_at = i64::from(FLIP_WAIT_MS) * 1000;
+    let lost_at = i64::from(FLIP_LOST_MS) * 1000;
+    assert_eq!(c.note_late(late_at), 1);
+    assert_eq!(c.note_late(late_at + 1), 0);
+    assert_eq!(c.next_deadline_us(late_at), Some(lost_at - late_at));
+    assert!(c.begin().is_none());
+    assert!(!c.completion_lost(lost_at - 1));
+    assert!(c.completion_lost(lost_at));
+    assert!(c.begin().is_none());
+    assert_eq!(c.front, 0);
+    assert!(c.accept_flip_event(1));
+    assert_eq!(c.retire_oldest_confirmed().unwrap().buf, 1);
+    assert_eq!(c.begin().unwrap().0, 0);
     assert_eq!(c.completed, 1);
+}
+
+#[test]
+fn kms_fence_completion_requires_successful_sync_file_status() {
+    for (statuses, expected) in [
+        (&[Ok(1)][..], true),
+        (&[Ok(0)][..], false),
+        (&[Ok(-libc::ECANCELED)][..], false),
+        (&[Err(libc::EIO)][..], false),
+        (&[Err(libc::EINTR), Ok(1)][..], true),
+        (&[Err(libc::EINTR), Err(libc::EIO)][..], false),
+    ] {
+        let mut results = statuses.iter().copied();
+        assert_eq!(
+            kms::fence_completed_by(|| results
+                .next()
+                .expect("unexpected retry")
+                .map_err(std::io::Error::from_raw_os_error)),
+            expected,
+            "{statuses:?}",
+        );
+        assert!(results.next().is_none(), "missed retry: {statuses:?}");
+    }
+}
+
+#[test]
+fn readable_non_sync_file_cannot_confirm_a_kms_fence() {
+    let readable = dsys::memfd("not-a-kms-fence", 1).unwrap();
+    assert!(!kms::fence_completed(readable.as_raw_fd()));
+}
+
+#[test]
+fn fence_error_cannot_free_a_buffer_but_later_confirmed_commit_can() {
+    let mut c = Chain::new(3, 64, 64);
+    c.set_max_inflight(2);
+    c.flipped_commit(1, 1, 0, None);
+    assert!(c.retire_up_to_seq(1, &[]).is_none());
+    assert!(c.retire_up_to_seq(3, &[3]).is_none());
+    assert_eq!(c.front, 0);
+    assert!(c.is_busy(1));
+    assert_eq!(c.completed, 0);
+    c.flipped_commit(2, 2, 1, None);
+    assert!(c.begin().is_none());
+    assert_eq!(c.retire_up_to_seq(2, &[2]).unwrap().buf, 1);
+    assert_eq!(c.completed, 0);
+    assert_eq!(c.retire_up_to_seq(2, &[2]).unwrap().buf, 2);
+    assert_eq!(c.completed, 1);
+    assert_eq!(c.begin().unwrap().0, 0);
+}
+
+#[test]
+fn atomic_fallback_waits_for_prior_commit_then_legacy_busy_keeps_ownership() {
+    let mut c = Chain::new(3, 64, 64);
+    c.set_max_inflight(2);
+    c.flipped_commit(1, 1, 0, None);
+    let back = c.begin().unwrap().0;
+    assert_eq!(back, 2);
+    assert!(c.queue_ready(back));
+    assert_eq!(c.begin_submit(), Some(back));
+    c.finish_submit_atomic_failed(back);
+    assert!(!c.take_atomic_fallback());
+    assert!(!c.can_submit());
+    assert!(c.is_busy(0) && c.is_busy(1));
+    assert!(c.retire_up_to_seq(1, &[1]).is_some());
+    assert!(c.take_atomic_fallback());
+    assert_eq!(c.front, 1);
+    assert_eq!(c.begin_submit(), Some(back));
+    c.finish_submit_busy(back, 12_000);
+    assert!(!c.can_submit());
+    assert_eq!(c.ready, Some(back));
+    assert!(c.is_busy(1));
+    assert!(!c.take_atomic_fallback());
+    assert!(c.busy_overdue(12_000 + i64::from(BUSY_RETRY_MS) * 1000));
 }
 
 #[test]

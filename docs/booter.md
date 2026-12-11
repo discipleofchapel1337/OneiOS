@@ -2063,9 +2063,9 @@ The `blk.rs` flush counts and times count every `fdatasync`, whichever side (vCP
   line is `display: 10 s: flushes N, copy mean X us max Y us (Z MiB)`, and `drm_copy_main` reports its copy+flip
   answer time into `frame: 10 s:` (`the helper's answer`). With two buffers a frame waits for the flip before it, as
   before. Each `PAGE_FLIP` tags `user_data` with a monotonic sequence number and `xh-drm-flip` ignores stale
-  `DRM_EVENT_FLIP_COMPLETE` events with an older `user_data` (so a late event from an overdue flip never frees a
-  buffer still scanning out). A flip with no matching event within 50 ms is counted as late and taken as done; an
-  EBUSY (a commit of the driver's own, which sends no event) leaves the frame ready and retries after 4 ms (or sooner
+  `DRM_EVENT_FLIP_COMPLETE` events with nonmatching `user_data`. A flip without completion at 50 ms is counted as
+  late but keeps both the previous front buffer and the target pinned. If there is still no completion at 1 s,
+  or the event source fails, the runtime returns to Android without reusing either. An EBUSY (a commit of the driver's own, which sends no event) leaves the frame ready and retries after 4 ms (or sooner
   if a prior flip event arrives), and `drm_show` wakes `xh-drm-flip` whenever a flip is queued so its deadline is
   always armed. On Samsung LTPO panels (`/sys/class/lcd/panel/{vrr,vrr_lfd}`), `drm_init` logs the panel's VRR mode
   and hardware LFD range (`display: panel VRR: ...`, silent no-op on non-Samsung panels) and, unless
@@ -2078,7 +2078,7 @@ The `blk.rs` flush counts and times count every `fdatasync`, whichever side (vCP
   buffers: ...)` at the start. The periodic KMS line lists queued copies, successful commit calls, driver
   completions, replaced frames, stale/unsolicited flip events, wait counts and the actual window in seconds.
   Estimate DRM presentation FPS from completions divided by that window, not from queued copies or successful
-  commits. Only matching flip events or signalled out-fences are counted; timeout retirements, fence poll errors,
+  commits. Only matching flip events or signalled out-fences are counted; timeouts, fence poll errors,
   SETCRTC and DIRTYFB provide no confirmed count. A fence/event is a driver signal, not an optical measurement.
   For experiments on Qualcomm DRM, set `ONEIOS_DISPLAY_SCALE=1` in the xnuhost environment to let the atomic
   primary plane scale an independently configured, smaller guest frame of the panel's exact aspect ratio
