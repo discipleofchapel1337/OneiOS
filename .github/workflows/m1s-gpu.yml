@@ -1,6 +1,11 @@
 name: m1s-gpu
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target image'
+        default: 'iPhone18,2 24B156'
+        required: false
 permissions:
   contents: read
 jobs:
