@@ -44,7 +44,7 @@ jobs:
           git -C out/cctools/src checkout -q FETCH_HEAD
           cd out/cctools/src/cctools
           sed -i 's/.*Required library lib.*/echo skipping/' configure
-          CC=clang CXX=clang++ ./configure --prefix="${{ github.workspace }}/out/cctools/inst"
+          ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes CC=clang CXX=clang++ ./configure --prefix="${{ github.workspace }}/out/cctools/inst"
           make -C libstuff -j4
           make -C misc codesign_allocate -j4
           cp misc/codesign_allocate "${{ github.workspace }}/out/cctools/codesign_allocate"
