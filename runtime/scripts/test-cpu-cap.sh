@@ -181,3 +181,43 @@ contains 'policy=off'
 equals_file "$stage/control/cpu-cap.level" 0
 cleanup
 echo 'thermal-cap test: pass (S25 opt-in does not act on an unverified fallback sensor)'
+
+# The real switch can only pick DRM when a matching runtime opts in and a card
+# exists. A user config or a hosted session must never be switched out from
+# under Android's display service.
+new_fixture 350 300
+mkdir -p "$stage/config" "$FIXTURE/dev/dri"
+touch "$FIXTURE/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq"
+cat > "$FIXTURE/bin/xnuhost" <<'HOST_INFO'
+#!/bin/sh
+cat "$ONEIOS_TEST_ROOT/host-info"
+HOST_INFO
+chmod 700 "$FIXTURE/bin/xnuhost"
+printf 'host-info: device=galaxy-s24-ultra takeover=yes takeover-display=drm (matched)\n' > "$FIXTURE/host-info"
+mode_check() {
+    ONEIOS_TEST_ROOT="$FIXTURE" ONEIOS_TEST_XNUHOST="$FIXTURE/bin/xnuhost" ONEIOS_SESSION_MODE="$1" \
+        "$TEST_SH" "$SWITCH" --mode-check
+}
+no_drm_default() {
+    if printf '%s\n' "$OUTPUT" | grep -q 'Display backend: drm (S24 Ultra Takeover profile)'; then
+        fail 'DRM profile selected unexpectedly'
+    fi
+}
+OUTPUT=$(mode_check takeover)
+contains 'MODE OK takeover'
+no_drm_default
+touch "$FIXTURE/dev/dri/card0"
+OUTPUT=$(mode_check takeover)
+contains 'Display backend: drm (S24 Ultra Takeover profile)'
+printf 'display=shm\n' > "$stage/config/xnuhost.conf"
+OUTPUT=$(mode_check takeover)
+no_drm_default
+rm "$stage/config/xnuhost.conf"
+OUTPUT=$(mode_check hosted)
+contains 'MODE OK hosted'
+no_drm_default
+printf 'host-info: device=galaxy-s24-ultra takeover=yes (old runtime)\n' > "$FIXTURE/host-info"
+OUTPUT=$(mode_check takeover)
+no_drm_default
+cleanup
+echo 'takeover preflight test: pass (DRM profile requires matching runtime and card, respects overrides)'

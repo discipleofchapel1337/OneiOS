@@ -675,10 +675,12 @@ cap_policies() {
 TAKEOVER_STOPPABLE="cameraserver mediaextractor mediametrics media.tuner perfmond wificond netd media"
 TAKEOVER_DEFAULT="cameraserver mediaextractor media.tuner perfmond wificond"
 DISPLAY_BACK=shm
+DISPLAY_FROM_PROFILE=0
 display_back_pick() {
     v=$(cat "$STAGE/image/xnuhost.conf" "$STAGE/image/overlay/userland/xnuhost.conf" "$STAGE/config/xnuhost.conf" 2>/dev/null |
         sed -n 's/^[[:space:]]*display=//p' | tail -n 1 | tr -d ' \t\r')
-    [ -z "$v" ] || DISPLAY_BACK=$v
+    DISPLAY_EXPLICIT=0
+    [ -z "$v" ] || { DISPLAY_BACK=$v DISPLAY_EXPLICIT=1; }
 }
 composer_svc_find() {
     for c in vendor.qti.hardware.display.composer vendor.hwcomposer-3; do
@@ -841,6 +843,17 @@ takeover_checks() { # <xnuhost to ask>
     case "$info" in
         *" takeover=yes "*) ;;
         *) refuse "session-mode=takeover (from $SMODE_FROM) is not supported on this phone (${info#host-info: }): switch without the Android takeover" ;;
+    esac
+    case "$DISPLAY_EXPLICIT:$info" in
+        "0:"*" takeover-display=drm "*)
+            # Use the profile only when the runtime saw no explicit display
+            # choice and a DRM card is present. Old runtimes never opt in here.
+            for card in "$T"/dev/dri/card[0-9]*; do
+                [ -c "$card" ] || { [ -n "$T" ] && [ -f "$card" ]; } || continue
+                DISPLAY_BACK=drm DISPLAY_FROM_PROFILE=1
+                echo "Display backend: drm (S24 Ultra Takeover profile)"
+                break
+            done ;;
     esac
     n=0
     for pol in "$T"/sys/devices/system/cpu/cpufreq/policy*; do
@@ -1316,6 +1329,9 @@ case "$MODE" in
         # ("display: not the DRM master", exit 2), so every switch with the app's takeover toggle off failed there.
         if [ "$(cat /data/control/base/mode 2>/dev/null)" = takeover ]; then
             set -- "$@" --set session-mode=takeover
+            if [ "$(cat /data/control/base/display-profile 2>/dev/null)" = drm ]; then
+                set -- "$@" --set display=drm
+            fi
         else
             set -- "$@" --set session-mode=hosted
         fi
@@ -1958,6 +1974,9 @@ usb_save
 # that mode: a hosted session has no such file.
 if [ "$SMODE" = takeover ]; then
     echo takeover > "$B/mode" || refuse "could not make $B/mode (the session mode)"
+    if [ "$DISPLAY_FROM_PROFILE" = 1 ]; then
+        echo drm > "$B/display-profile" || refuse "could not record the Takeover display backend"
+    fi
 fi
 echo "Baseline: boot $(cat "$B/boot_id"), SELinux $(cat "$B/selinux"), $(tr '\n' ' ' < "$B/pids")wifi $(cat "$B/wifi_on")"
 

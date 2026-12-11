@@ -104,8 +104,9 @@ static TABLE: [HostDevice; 13] = [
     // 26 bounces): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold,
     // gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, sensors-hz=20, ram-session-reserve=2048M,
     // thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
-    // display=drm is intentionally not defaulted here because OneOS's oneios_switch.sh only stops SurfaceFlinger when
-    // xnuhost.conf names display=drm. Every key can still be overridden by xnuhost.conf or CLI.
+    // Confirmed SM-S928 models use a tighter Takeover GPU/CPU profile via xnuhost's host layer. DRM is selected by the
+    // switch only after a matching --host-info hint so the switch and xnuhost agree about the SurfaceFlinger handoff.
+    // These defaults never override an explicit xnuhost.conf or CLI setting.
     // env (2026-12-06, Boot11 S24 Ultra A/B proof): ONEIOS_CPU_FAST_FIRST=1 + ONEIOS_CPU_PIN_CORE_CTL=1 dropped first
     // frame 79 s -> 44 s (-44%), host IRQ CPU 47-64% -> 12-25%, active scroll hit 45-49 fps (p50 10.5 ms), touch read
     // avg 48-86 us, Wi-Fi ring-full drops 4 -> 0. Explicit cpu-fast-first=0 / cpu-pin-core-ctl=0 or =0 env wins.

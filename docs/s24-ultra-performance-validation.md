@@ -52,10 +52,14 @@ These settings apply to the next session and do not change the device defaults. 
 in paired performance measurements; record actual presentations, CPU/GPU time, and thermal zones rather than the
 selected panel rate alone.
 
-The S24 Ultra's `gpu-level=hold` default comes from the separate Boot 15k/15l phone run. The #172 log already had all
-counted render frames at the top GPU level. `gpu-level=deadline` is available as a reversible Switches setting for a
-matched power/performance A/B, but this report does not establish that it is cooler or keeps the same frame rate on
-the S24 Ultra.
+Boot 15k/15l used `gpu-level=hold`; the #172 log likewise had all counted frames
+at the top GPU level. The current SM-S928 Takeover profile instead uses
+`gpu-level=deadline`, no GPU animation clock hold, and a 100 ms CPU UI hold.
+It keeps the existing 120 Hz panel default and thermal guard. A matching
+switch/runtime pair defaults to DRM if supported; Vulkan blit remains conditional
+on compatible buffers, with CPU fallback. These are starting settings, not a
+measured temperature or FPS improvement. Use the same device and compare against
+`gpu-level=hold`, `gpu-anim-hold-ms=1200`, and `cpu-ui-hold-ms=250` to measure it.
 
 ## Run the comparison
 
