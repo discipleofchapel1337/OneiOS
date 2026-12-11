@@ -323,7 +323,15 @@ pub fn build(inputs: &[Input], o: &Options, out: &mut dyn Write) -> Result<Bundl
         bail!("{} identifier(s) survived the redaction (file:line on stderr): attach nothing", bundle.survivors.len());
     }
     bundle.summary = summary_text(&summary_source);
-    bundle.telemetry = summary_source.as_ref().map(|(_, text)| crate::telemetry::extract(text).to_json());
+    let mut telem_summary = String::new();
+    if let Some((path, text)) = &summary_source {
+        let mut t = crate::telemetry::extract(text);
+        if let Some(stage_dir) = std::path::Path::new(path).parent().and_then(|p| p.parent()) {
+            t.config = crate::telemetry::redacted_config_lines(&stage_dir.display().to_string(), &mut engine);
+        }
+        telem_summary = t.summary_block();
+        bundle.telemetry = Some(t.to_json());
+    }
 
     // report.md: the user's draft, cut at 32 KiB on a character boundary.
     let mut report = Vec::new();
@@ -346,7 +354,12 @@ pub fn build(inputs: &[Input], o: &Options, out: &mut dyn Write) -> Result<Bundl
         zip.add("report.md", &report, mtime).map_err(|e| anyhow!("report.md: {e}"))?;
     }
     zip.add("redaction-manifest.txt", manifest.as_bytes(), mtime).map_err(|e| anyhow!("manifest: {e}"))?;
-    zip.add("summary.txt", summary_txt(&bundle).as_bytes(), mtime).map_err(|e| anyhow!("summary: {e}"))?;
+    let mut sum_text = summary_txt(&bundle);
+    if !telem_summary.is_empty() {
+        sum_text.push_str("\n== worked / failed / config ==\n");
+        sum_text.push_str(&telem_summary);
+    }
+    zip.add("summary.txt", sum_text.as_bytes(), mtime).map_err(|e| anyhow!("summary: {e}"))?;
     let bytes = zip.finish().map_err(|e| anyhow!("the zip could not be written: {e}"))?;
     let mut hash = Sha256::new();
     hash.update(&bytes);

@@ -7,7 +7,9 @@
 
 use crate::app_summary;
 use crate::parse::{self, boots, Src};
+use crate::summary::{part_of, PARTS};
 use serde_json::{json, Value};
+use std::path::Path;
 
 const MAX_SAMPLES: usize = 60;
 
@@ -46,6 +48,12 @@ pub struct Telemetry {
     pub crashes: usize,
     pub exit_reason: Option<String>,
     pub first_panic: Option<String>,
+    /// Subsystems that ran with no detected error lines in the last boot.
+    pub worked: Vec<String>,
+    /// Subsystems that logged an error/failure line: `(subsystem, first_problem_line)`.
+    pub failed: Vec<(String, String)>,
+    /// PII-free allow-listed lines from `$STAGE/config/xnuhost.conf`.
+    pub config: Vec<String>,
 }
 
 fn round1(v: f64) -> f64 {
@@ -80,6 +88,89 @@ fn thermal_rank(level: &str) -> u8 {
     }
 }
 
+const TRACKED_SUBSYSTEMS: &[&str] = &[
+    "thermal",
+    "display",
+    "gpu",
+    "input",
+    "brightness",
+    "haptics",
+    "battery",
+    "bluetooth",
+    "wifi",
+    "audio",
+    "camera",
+    "encoder",
+    "usb",
+];
+
+fn looks_like_problem(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    if low.contains("0 failed") || low.contains("0 errors") || low.contains("refused 0") {
+        return false;
+    }
+    ["failed", "error", "timed out", "timeout", "panic", "fault", "crash", "unavailable", "broken", "refused"]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
+fn is_sensitive_config_key(key: &str) -> bool {
+    let low = key.trim().to_ascii_lowercase();
+    [
+        "identity",
+        "serial",
+        "imei",
+        "meid",
+        "iccid",
+        "imsi",
+        "mac",
+        "udid",
+        "ecid",
+        "mlb",
+        "token",
+        "secret",
+        "pass",
+        "key",
+        "email",
+        "phone",
+        "account",
+        "apple",
+        "ssid",
+        "psk",
+        "wifi-pass",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
+}
+
+/// Read `$STAGE/config/xnuhost.conf`, keeping only non-sensitive settings and passing them through `engine`.
+pub fn redacted_config_lines(stage: &str, engine: &mut crate::redact::Engine) -> Vec<String> {
+    let path = Path::new(stage).join("config/xnuhost.conf");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, _)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if is_sensitive_config_key(k) {
+            continue;
+        }
+        let (clean, _, _) = engine.redact(trimmed);
+        let capped: String = clean.chars().take(120).collect();
+        out.push(capped);
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
+}
+
 /// Extract structured telemetry from the last boot in a redacted `xnuhost-session.log`.
 pub fn extract(text: &str) -> Telemetry {
     let log = parse::parse("xnuhost-session.log", text.as_bytes());
@@ -98,10 +189,18 @@ pub fn extract(text: &str) -> Telemetry {
     let mut kernel_faults = 0usize;
     let mut host_faults = 0usize;
     let mut jetsam = 0usize;
+    let mut part_seen = vec![false; PARTS.len()];
+    let mut part_problem: Vec<Option<String>> = vec![None; PARTS.len()];
 
     for r in &log.recs[last_boot.first..last_boot.end] {
         let rel_t = (r.time.unwrap_or(start_t) - start_t).max(0.0).round() as u64;
         let line = r.text.as_str();
+        if let Some(pidx) = part_of(r) {
+            part_seen[pidx] = true;
+            if part_problem[pidx].is_none() && (matches!(r.src, Src::Host('E')) || looks_like_problem(line)) {
+                part_problem[pidx] = Some(line.chars().take(160).collect());
+            }
+        }
         match r.src {
             Src::Host(_) => {
                 if let Some(rest) = line.strip_prefix("display: ") {
@@ -184,6 +283,18 @@ pub fn extract(text: &str) -> Telemetry {
 
     let app_sum = app_summary::summarize(text.lines(), true);
     let crashes = app_sum.deaths.iter().map(|d| d.count).sum();
+    let mut worked = Vec::new();
+    let mut failed = Vec::new();
+    for (i, part) in PARTS.iter().enumerate() {
+        if !TRACKED_SUBSYSTEMS.contains(&part.name) || !part_seen[i] {
+            continue;
+        }
+        if let Some(prob) = &part_problem[i] {
+            failed.push((part.name.to_string(), prob.clone()));
+        } else {
+            worked.push(part.name.to_string());
+        }
+    }
 
     Telemetry {
         duration_s,
@@ -198,6 +309,9 @@ pub fn extract(text: &str) -> Telemetry {
         crashes,
         exit_reason: Some(app_sum.end.text).filter(|s| !s.is_empty()),
         first_panic: app_sum.panic.map(|p| p.chars().take(240).collect()),
+        worked,
+        failed,
+        config: Vec::new(),
     }
 }
 
@@ -291,7 +405,31 @@ impl Telemetry {
                 "exit_reason": self.exit_reason,
                 "first_panic": self.first_panic,
             },
+            "worked": self.worked,
+            "failed": self.failed.iter().map(|(p, msg)| json!({"part": p, "detail": msg})).collect::<Vec<_>>(),
+            "config": self.config,
         })
+    }
+
+    /// Plain-text summary block appended to `summary.txt` inside the redacted bug-report ZIP.
+    pub fn summary_block(&self) -> String {
+        let mut s = String::new();
+        if !self.worked.is_empty() {
+            s.push_str(&format!("worked: {}\n", self.worked.join(", ")));
+        }
+        if !self.failed.is_empty() {
+            s.push_str("failed:\n");
+            for (part, detail) in &self.failed {
+                s.push_str(&format!("  - {part}: {detail}\n"));
+            }
+        }
+        if !self.config.is_empty() {
+            s.push_str("config (redacted, non-identity):\n");
+            for line in &self.config {
+                s.push_str(&format!("  {line}\n"));
+            }
+        }
+        s
     }
 }
 
