@@ -39,9 +39,9 @@ kernel. Read first: [README.md](README.md) (status), [docs/architecture.md](docs
 
 > **No qemu boots: test on the phone (2026-11-24).** Do not boot the kernel or the runtime under qemu (the 25-minute
 > test-kernel or `--mode bench` boots) to check a change, unless the owner asks for it. Run the fast host tests
-> (`runtime/host-tests.sh`, whose qemu `boot` part now runs only with `QEMU=1`; `kernel/tests/host.sh`, unit tests), build, and hand the files
-> to the Mac for a phone boot: the phone is the test. A helper on the build laptop says "not booted" and gives the
-> Mac what to stage and the proof lines.
+> (`runtime/host-tests.sh`, whose qemu `boot` part now runs only with `QEMU=1`; `kernel/tests/host.sh`, unit tests),
+> build, and test directly on the phone attached to this machine (`adb devices -l`, `oneios-tool phone`): the phone is
+> the test. If no phone is currently attached, say "not booted" and list what to stage and the proof lines.
 
 > **No unbooted S24 Ultra default flips in releases (2026-11-29).** Never change an S24 Ultra default
 > (`runtime/xnuhost/src/config.rs`, `kernel/patches/oneios-hosted/display/OneiOSDisplay.cpp`,
@@ -129,14 +129,15 @@ not; mark guesses as guesses.
 
 ## The build host and long jobs
 
-- **Every build and test runs on the build laptop (owner's rule, 2026-11-23):** `ssh akshay@100.76.16.53` (Linux, 20
-  cores; checkout `/home/akshay/Documents/GitHub/OneiOS` with `secrets/oneios-debug.keystore` and `inputs/`). Push the
-  work to a branch, `git pull` there, run long jobs in tmux with their output in a log that ends with a line such as
-  `EXIT=$?`, and follow that log with the Monitor tool (from the Mac: `ssh ... 'tail -n 0 -F LOG | grep
-  --line-buffered ...'` as the Monitor's command). Releases are made there (`scripts/release/release.sh`).
-- The Mac (`/Users/akshaycm/Documents/GitRepos/OneiOS`) edits, commits and pushes, and drives the phone (adb,
-  `oneios-tool phone`); copy back only what the phone needs. Its own build path (Xcode, the NDK, Apple's `container`
-  for `runtime/host-tests.sh`) still works, but do not run builds or tests there.
+- **Every build, test, release, and phone boot runs on the Linux build laptop (updated 2026-12-11):** `ssh akshay@100.76.16.53`
+  (Linux, 20 cores; checkout `/home/akshay/Documents/GitHub/OneiOS` with `secrets/oneios-debug.keystore` and `inputs/`).
+  Drive the phone directly from this machine over local `adb` (USB or wireless ADB; check `adb devices -l` and
+  `adb mdns services`) using `oneios-tool phone` — do **not** assume the phone is on the Mac or hand off to the Mac for
+  phone boots. Run long jobs in tmux with their output in a log that ends with a line such as `EXIT=$?`, and follow that
+  log with the Monitor tool. Releases are made here (`scripts/release/release.sh`).
+- The Mac (`/Users/akshaycm/Documents/GitRepos/OneiOS`) is only an optional secondary machine for editing/pushing, not
+  the phone host. Its own build path (Xcode, the NDK, Apple's `container` for `runtime/host-tests.sh`) still works, but
+  do not run builds, tests, or phone boots there.
 - Builds: `oneios-tool build all --profile 24B156` for the complete flow, or standalone stages such as
   `oneios-tool build kernel --profile 24B156 --out <name>` (never the default tree), `build runtime`, `build guest`,
   `build image`, and `build package` (`docs/building.md`, `kernel/prelink/README.md`). `scripts/bg.sh NAME CMD` runs a
@@ -155,7 +156,8 @@ not; mark guesses as guesses.
 
 ## The phone
 
-All phone work goes through `oneios-tool phone` (`status`, `switch --version-code N`, `return`, `stage
+Drive the phone directly on this Linux build laptop via local `adb` (USB or wireless ADB; check `adb devices -l` and
+`adb mdns services`) and `oneios-tool phone` (`status`, `switch --version-code N`, `return`, `stage
 runtime|runtime-asis|image`, `manifest DIR --stage`, `conf show|push|set|unset|clear`, `sums`, `log [--follow] [--grep] [--pen]`, `pull-log`,
 `display-restart`, `touch`, `pen`, `backlight`, `cpu`, `hw`, `procs`), `oneios-tool app` and `cycle`. Use adb only where the CLI has
 no command yet (say so, and add the command).
