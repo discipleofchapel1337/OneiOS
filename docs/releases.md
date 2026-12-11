@@ -31,10 +31,11 @@ layout, 24B156 occupies `kernel/` and `lib/guest/`, and 24A446 occupies `kernel/
 `lib/guest/24A446/`. The first line of `kernel/release-kernel.txt` selects the default kernel;
 `runtime.json` records its profile. Older releases used 24A446 at the root.
 
-## Pending 0.1.73 build (2026-12-11)
+## v0.1.73 build (2026-12-11, published)
 
-**Not published. Build and host-test validation are pending; this candidate has not been phone-booted.**
-The planned full build includes the runtime, APK, and separate SAPD kit.
+**Published** as [v0.1.73](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.73): full build with the
+runtime, APK (OneOS 0.5.152, versionCode 281), and separate SAPD kit. All release lanes passed on the host
+(tools workspace, runtime workspace 224/0, package 42/42, kernel host 37/37, release-gate 3/3).
 
 - **Versions:** runtime target 0.1.73. The app checkout is already OneOS 0.5.152 (versionCode 281),
   [commit 743a2c1a](https://github.com/akshaynexus/OneOS/commit/743a2c1aadef5158f272331ce2ff5133b55d1cdb),
@@ -54,8 +55,9 @@ The planned full build includes the runtime, APK, and separate SAPD kit.
   fixed-size pixel chunks in the GPU test for current Clippy. These are test changes; the candidate's
   complete host-test and artifact results must be recorded before marking the release validated.
 
-The packaging and test follow-ups above are local changes pending a commit link. No new phone proof
-is claimed for any item in this candidate.
+The packaging and test follow-ups above are committed on `main`. No A/B phone boot of the 24B156-default
+layout was performed: on 2026-12-11 the owner explicitly waived the A/B boot requirement and accepted the
+24B156 default unbooted.
 
 ## What a release is
 
