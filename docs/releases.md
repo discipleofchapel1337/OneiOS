@@ -766,6 +766,21 @@ rel-20261208-v0166 --crypto original` (releasable; `_oneios_boot_line_length` in
 boot_args to this kernel, which now reads `bootFlags`/`memSizeActual` at 0x1070/0x1078: the app's Update the kernel builds `kernel.kc`
 from the runtime package's own `kernel/xnu.macho`, so only a hand-staged `kernel.kc` could pair it with an older runtime.
 
+The **release kernels of main `552de23a`** (2026-12-11; **uploaded and pinned** from the build laptop for `v0.1.76`;
+both lines of `kernel/release-kernel.txt` replaced): bring the FairPlay user-space relay & `section_64` offset fix
+([PR #221](https://github.com/akshaynexus/OneiOS/pull/221), [`7b76d95c`](https://github.com/akshaynexus/OneiOS/commit/7b76d95c)),
+the `ONEIOSV54AP` camera-model name ([PR #219](https://github.com/akshaynexus/OneiOS/pull/219),
+[`15c317c1`](https://github.com/akshaynexus/OneiOS/commit/15c317c1)), and the `24B156` Apple ID shim shapes / selector 21
+diagnostics ([PR #217](https://github.com/akshaynexus/OneiOS/pull/217), [`6cbd5ffc`](https://github.com/akshaynexus/OneiOS/commit/6cbd5ffc)).
+Built with `oneios-tool build kernel --profile 24B156|24A446 --out rel-20261211 --crypto original` (217 patches, 0 source
+corecrypto symbols, releasable):
+- `24B156` (default): [`kernel-xnu-12377.121.6-ios-27.2.1-24B156-2df0ba7348bb`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.2.1-24B156-2df0ba7348bb),
+  `xnu.macho` `9bbfc73e…` (25,175,976 B), collection `b35a37e2…` (`audit: 2708 paired, 82 functions on the stub, 8 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `07a212b26ea066175e2f3dc01dbf4cbabdf7d7b4eeb36e159ba11d2d0e4563a2`. **Host-tested / prelink-audited only (not phone-booted).**
+- `24A446`: [`kernel-xnu-12377.121.6-ios-27.0.1-24A446-b60344d42270`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.0.1-24A446-b60344d42270),
+  `xnu.macho` `aeded70e…` (25,175,976 B), collection `4e106532…` (`audit: 2709 paired, 82 functions on the stub, 7 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `f0bf414affe4995829cec122cc59548bd374a71d3320160a25283814c51298d2`. **Host-tested / prelink-audited only (not phone-booted).**
+
 ## Released
 
 | Tag | Date | Commit | What |
