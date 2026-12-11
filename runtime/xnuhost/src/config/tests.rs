@@ -1527,6 +1527,15 @@ fn s25_plus_gpsd_workaround_is_scoped_and_reversible() {
         let mut cfg = rig.finish(Some(&other), Some("galaxy-s25-plus"), None).unwrap();
         assert!(!cfg.apply_s25_plus_gpsd_workaround(Some("24B156"), BOOT_ARGS_SIZE));
     }
+    // Matched S24 Ultra and S25 Ultra also suppress gpsd's 24B156 SIGABRT loop, reversible via oneios-enable-jobs.
+    for (name, model, soc) in [("s24u", "SM-S928B", "SM8650"), ("s25u", "SM-S938B", "SM8750")] {
+        let props = host_props(&dir, name, model, soc);
+        let mut cfg = rig.finish(Some(&props), None, None).unwrap();
+        assert!(cfg.apply_s25_plus_gpsd_workaround(Some("24B156"), BOOT_ARGS_SIZE));
+        assert!(cfg.boot_args.contains("com.apple.gpsd"));
+        let mut cfg_enabled = rig.finish(Some(&props), None, Some(rollback)).unwrap();
+        assert!(!cfg_enabled.apply_s25_plus_gpsd_workaround(Some("24B156"), BOOT_ARGS_SIZE));
+    }
     fs::remove_dir_all(dir).ok();
 }
 
