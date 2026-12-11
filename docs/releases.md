@@ -781,6 +781,20 @@ corecrypto symbols, releasable):
   `xnu.macho` `aeded70e…` (25,175,976 B), collection `4e106532…` (`audit: 2709 paired, 82 functions on the stub, 7 data unpaired; 0 failures`,
   `stubs: 666 good, 0 bad`), archive SHA-256 `f0bf414affe4995829cec122cc59548bd374a71d3320160a25283814c51298d2`. **Host-tested / prelink-audited only (not phone-booted).**
 
+The **release kernels of main `e02dcd50`** (2026-12-11; **uploaded and pinned** from the build laptop for `v0.1.78`;
+both lines of `kernel/release-kernel.txt` replaced): bring the 256-entry virtio-net RX/TX rings, mid-loop 32-frame RX
+refill, NAPI `VIRTQ_AVAIL_F_NO_INTERRUPT` suppression, normal-priority `droidvm_net_worker`, and batched
+`OneiOSWifi::inputPacket(..., kInputOptionQueuePacket)` + `flushInputQueue()` ([PR #239](https://github.com/akshaynexus/OneiOS/pull/239),
+[`e02dcd50`](https://github.com/akshaynexus/OneiOS/commit/e02dcd50)). Built with
+`oneios-tool build kernel --profile 24B156|24A446 --out rel-20261211-v0178 --crypto original` (217 patches, 0 source
+corecrypto symbols, releasable):
+- `24B156` (default): [`kernel-xnu-12377.121.6-ios-27.2.1-24B156-02f0226a4a73`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.2.1-24B156-02f0226a4a73),
+  `xnu.macho` `6c41db9f…` (25,183,384 B), collection `faabc790…` (`audit: 2708 paired, 82 functions on the stub, 8 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `2e3bae9ffb842c74c5b377e52f596dfde30c963304b8e5943dff79fb8992a28f`. **Host-tested / prelink-audited only (not phone-booted).**
+- `24A446`: [`kernel-xnu-12377.121.6-ios-27.0.1-24A446-f325dc2711b8`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.0.1-24A446-f325dc2711b8),
+  `xnu.macho` `816b2ebd…` (25,183,384 B), collection `52b47e2a…` (`audit: 2709 paired, 82 functions on the stub, 7 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `82a7809fece4d712032603ea1435138d751ba226272d19ea68ab8ff8b2957cf6`. **Host-tested / prelink-audited only (not phone-booted).**
+
 ## Released
 
 | Tag | Date | Commit | What |
