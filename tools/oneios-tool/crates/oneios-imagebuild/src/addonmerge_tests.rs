@@ -153,6 +153,7 @@ fn a_set_without_a_sidecar_gets_the_runtimes_addon() {
         manifest: std::fs::read_to_string(out.join(MANIFEST)).unwrap(),
         members: 3,
         added: 3,
+        replaced: 0,
         cdhashes: 2,
         new: 2,
     });
@@ -313,7 +314,7 @@ fn a_member_both_hold_differently_is_an_error() {
     std::fs::write(s.join(ADDON), &side).unwrap();
     runtime(&root, None, &packed(&[file("addons/liboneios-appleid.dylib", 0o755, &appleid)]));
     let before = snapshot(&root);
-    let why = for_set(&s, &root.join("runtime")).unwrap_err();
+    let why = for_set(&s, &root.join("runtime"), false).unwrap_err();
     assert!(why.contains("addons/liboneios-appleid.dylib"), "{why}");
     assert!(why.contains("neither was chosen"), "{why}");
     let out = root.join("out");
@@ -324,7 +325,50 @@ fn a_member_both_hold_differently_is_an_error() {
     // the same path with another mode is a conflict too
     let (same, _) = dylib("liboneios-appleid", b"the set's");
     std::fs::write(s.join(ADDON), packed(&[file("addons/liboneios-appleid.dylib", 0o644, &same)])).unwrap();
-    assert!(for_set(&s, &root.join("runtime")).unwrap_err().contains("addons/liboneios-appleid.dylib"));
+    assert!(for_set(&s, &root.join("runtime"), false).unwrap_err().contains("addons/liboneios-appleid.dylib"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With --replace the runtime update's newer members win over the sidecar's stale ones: the conflict above
+/// places, the runtime's bytes in the merged add-on, the sidecar's own members kept.
+#[test]
+fn replace_takes_the_runtimes_members_over_stale_ones() {
+    let root = tmp("replace");
+    let (new_metal, new_metal_hash) = dylib("NativeAdrenoMetal", b"the runtime's metal");
+    let (old_metal, _) = dylib("NativeAdrenoMetal", b"the set's metal");
+    let (appleid, appleid_hash) = dylib("liboneios-appleid", b"appleid");
+    let s = set(&root, "iPhone18,2", "24A446", &["1".repeat(40)]);
+    let side = packed(&[
+        file("addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal", 0o755, &old_metal),
+        file("addons/liboneios-activation.dylib", 0o755, &appleid),
+    ]);
+    std::fs::write(s.join(ADDON), &side).unwrap();
+    let blob = packed(&[
+        file("addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal", 0o755, &new_metal),
+        file("addons/NativeAdrenoMetal.bundle/oneios-target", 0o644, b"iPhone18,2 24A446\n"),
+    ]);
+    runtime(&root, None, &blob);
+    // without --replace the stale member is refused by name
+    assert!(for_set(&s, &root.join("runtime"), false).unwrap_err().contains("NativeAdrenoMetal"));
+    let placed = for_set(&s, &root.join("runtime"), true).unwrap().unwrap();
+    assert_eq!(placed.replaced, 1, "the stale metal member");
+    assert_eq!(placed.added, 2, "the metal and oneios-target members the sidecar lacked");
+    let files = addon::read(&placed.addon).unwrap();
+    let metal = files.iter().find(|(n, _, _)| n == "addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal").unwrap();
+    assert_eq!(metal.2, new_metal, "the runtime update's newer plug-in wins");
+    assert!(files.iter().any(|(n, _, _)| n == "addons/liboneios-activation.dylib"), "sidecar-only kept");
+    let mut expected = vec!["1".repeat(40), new_metal_hash, appleid_hash];
+    expected.sort();
+    let listed: Vec<String> = json::parse(&placed.trust)
+        .unwrap()
+        .get("cdhashes")
+        .unwrap()
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(listed, expected);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -340,7 +384,7 @@ fn another_builds_addon_and_a_set_without_a_manifest_are_refused() {
     ];
     runtime(&root, None, &packed(&files));
     let s = set(&root, "iPhone18,2", "24A446", &["1".repeat(40)]);
-    let why = for_set(&s, &root.join("runtime")).unwrap_err();
+    let why = for_set(&s, &root.join("runtime"), false).unwrap_err();
     assert!(why.contains("24B156") && why.contains("24A446"), "{why}");
     // the build's own folder is taken for that build only
     let (other, _) = dylib("liboneios-activation", b"activation");
@@ -349,7 +393,7 @@ fn another_builds_addon_and_a_set_without_a_manifest_are_refused() {
         file("addons/NativeAdrenoMetal.bundle/oneios-target", 0o644, b"iPhone18,2 24A446\n"),
     ]);
     runtime(&root, Some("24A446"), &own);
-    let placed = for_set(&s, &root.join("runtime")).unwrap().unwrap();
+    let placed = for_set(&s, &root.join("runtime"), false).unwrap().unwrap();
     assert_eq!(
         names_of(&placed.addon),
         ["addons/liboneios-activation.dylib", "addons/NativeAdrenoMetal.bundle/oneios-target"]
@@ -358,7 +402,7 @@ fn another_builds_addon_and_a_set_without_a_manifest_are_refused() {
     assert_eq!(runtime_addon(&root.join("runtime"), "../24A446"), Some(root.join("runtime/kernel/gpuaddon")));
     // no manifest.json at all
     std::fs::remove_file(s.join(MANIFEST)).unwrap();
-    let why = for_set(&s, &root.join("runtime")).unwrap_err();
+    let why = for_set(&s, &root.join("runtime"), false).unwrap_err();
     assert!(why.contains("manifest.json"), "{why}");
     let out = root.join("out");
     assert_eq!(run(&root, &out), 1);
@@ -377,27 +421,30 @@ fn nothing_to_do_is_a_none_and_leaves_dir_empty() {
     std::fs::create_dir(&out).unwrap();
     assert_eq!(run(&root, &out), 0);
     assert!(out_files(&out).is_empty());
-    let why = for_set(&root.join("image"), &root.join("runtime")).unwrap().unwrap_err();
+    let why = for_set(&root.join("image"), &root.join("runtime"), false).unwrap().unwrap_err();
     assert!(why.contains("carries no boot add-on for build 24A446"), "{why}");
 
     // a runtime whose add-on is only for another build's folder
     let (appleid, appleid_hash) = dylib("liboneios-appleid", b"appleid");
     let blob = packed(&[file("addons/liboneios-appleid.dylib", 0o755, &appleid)]);
     runtime(&root, Some("24B156"), &blob);
-    assert!(for_set(&root.join("image"), &root.join("runtime")).unwrap().unwrap_err().contains("no boot add-on"));
+    assert!(for_set(&root.join("image"), &root.join("runtime"), false)
+        .unwrap()
+        .unwrap_err()
+        .contains("no boot add-on"));
 
     // a set that already holds it: the sidecar is the same add-on and the trust file already lists its CDHash
     let s = set(&root, "iPhone18,2", "24A446", &[appleid_hash.clone()]);
     std::fs::write(s.join(ADDON), &blob).unwrap();
     runtime(&root, Some("24A446"), &blob);
-    let why = for_set(&s, &root.join("runtime")).unwrap().unwrap_err();
+    let why = for_set(&s, &root.join("runtime"), false).unwrap().unwrap_err();
     assert!(why.contains("already holds"), "{why}");
     assert_eq!(run(&root, &out), 0);
     assert!(out_files(&out).is_empty());
     // ... and with the CDHash not yet trusted it is placed (the trust file is what changes)
     let s = set(&root, "iPhone18,2", "24A446", &["1".repeat(40)]);
     std::fs::write(s.join(ADDON), &blob).unwrap();
-    let placed = for_set(&s, &root.join("runtime")).unwrap().unwrap();
+    let placed = for_set(&s, &root.join("runtime"), false).unwrap().unwrap();
     assert_eq!(placed.added, 0);
     assert_eq!(placed.new, 1);
     let _ = std::fs::remove_dir_all(&root);
@@ -435,6 +482,7 @@ fn the_placed_line_is_the_apps_seven_words() {
         manifest: "{}".into(),
         members: 5,
         added: 2,
+        replaced: 0,
         cdhashes: 3,
         new: 2,
     };
@@ -479,16 +527,16 @@ fn an_addon_over_the_limit_or_not_an_addon_is_refused() {
     let rt = root.join("runtime");
     std::fs::create_dir_all(rt.join("kernel")).unwrap();
     std::fs::write(rt.join("kernel/gpuaddon"), b"not an addon at all").unwrap();
-    let why = for_set(&s, &rt).unwrap_err();
+    let why = for_set(&s, &rt, false).unwrap_err();
     assert!(why.contains("not NGPUADD2"), "{why}");
     // a cut one: the header says more than the file holds
     let (appleid, _) = dylib("liboneios-appleid", b"appleid");
     let blob = packed(&[file("addons/liboneios-appleid.dylib", 0o755, &appleid)]);
     std::fs::write(rt.join("kernel/gpuaddon"), &blob[..blob.len() - 4]).unwrap();
-    assert!(for_set(&s, &rt).is_err());
+    assert!(for_set(&s, &rt, false).is_err());
     // over the limit
     std::fs::write(rt.join("kernel/gpuaddon"), vec![0u8; addon::ADDON_MAX + 1]).unwrap();
-    let why = for_set(&s, &rt).unwrap_err();
+    let why = for_set(&s, &rt, false).unwrap_err();
     assert!(why.contains("limit for the sidecar"), "{why}");
     let _ = std::fs::remove_dir_all(&root);
 }

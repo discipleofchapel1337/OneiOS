@@ -966,10 +966,12 @@ oneios-tool image patches [--stage DIR]   # the app's status screen: whether the
                                             #  image/overlay/userland/xnuhost.conf, config/xnuhost.conf, in that order;
                                             #  the `conf` item names the file a kill-switch came from) and the newest
                                             #  session log
-oneios-tool image addon-merge --stage STAGE --out DIR   # the app, on the phone: the staged runtime's boot add-on
+oneios-tool image addon-merge --stage STAGE --out DIR [--replace]   # the app, on the phone: the staged runtime's boot add-on
                                             #  (runtime/kernel/<build>/gpuaddon, else runtime/kernel/gpuaddon) reaches an
                                             #  image set that already has its own kernel.kc.gpuaddon: every member the
-                                            #  sidecar lacks is added, a member both hold differently is refused by name;
+                                            #  sidecar lacks is added, a member both hold differently is refused by name
+                                            #  (--replace takes the runtime's newer members instead: a runtime update's
+                                            #  plug-ins win over the sidecar's stale ones);
                                             #  DIR/kernel.kc.gpuaddon, DIR/owner-trust.json, DIR/manifest.json, then
                                             #  `@@ADDON placed: kernel.kc.gpuaddon SHA BYTES; owner-trust.json SHA;
                                             #  manifest.json SHA`; `@@ADDON none: WHY` (exit 0, DIR empty);

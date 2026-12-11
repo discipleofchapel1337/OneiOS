@@ -1083,10 +1083,12 @@ $S/runtime/bin/oneios-tool image sapd-place --stage $S --out DIR --kit KITDIR  #
   proves it ran; `@@PATCHES error: WHY` (exit 1) for an unreadable stage, exit 3 for a wrong command line. The `conf`
   item names the file each kill-switch came from, with xnuhost's precedence (the last file's line wins, `boot-args`
   beats `boot-args-add`).
-- **`image addon-merge --stage STAGE --out DIR`**: the staged runtime's boot add-on (`runtime/kernel/<build>/gpuaddon`,
+- **`image addon-merge --stage STAGE --out DIR [--replace]`**: the staged runtime's boot add-on (`runtime/kernel/<build>/gpuaddon`,
   else `runtime/kernel/gpuaddon`) reaches an image set that already has its own `kernel.kc.gpuaddon`. A member the
   sidecar lacks is added, the sidecar's own members are kept in their order, and a member both hold differently is
-  refused by name. It writes nothing outside `DIR`: `DIR/kernel.kc.gpuaddon`, `DIR/owner-trust.json` (the set's, with
+  refused by name -- unless `--replace`, which takes the runtime's members over the sidecar's stale ones (a runtime
+  update's newer plug-ins win; the sidecar's own members otherwise stay, and a set without owner-trust.json or its
+  manifest entry gets both created). It writes nothing outside `DIR`: `DIR/kernel.kc.gpuaddon`, `DIR/owner-trust.json` (the set's, with
   the merged add-on's CDHashes) and `DIR/manifest.json` (the set's, with that file's entry updated). The last line is
   `@@ADDON placed: kernel.kc.gpuaddon SHA BYTES; owner-trust.json SHA; manifest.json SHA`, which is what proves it
   worked; `@@ADDON none: WHY` (exit 0, `DIR` left empty); `@@ADDON error: WHY` (exit 1); exit 3 for a wrong command

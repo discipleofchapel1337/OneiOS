@@ -570,6 +570,7 @@ fn the_placed_line_is_the_apps_seven_words() {
         manifest: "{}".into(),
         members: 20,
         added: 20,
+        replaced: 0,
         cdhashes: 8,
         new: 8,
     };

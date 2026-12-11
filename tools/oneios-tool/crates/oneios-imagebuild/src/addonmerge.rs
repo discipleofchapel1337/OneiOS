@@ -27,8 +27,9 @@
 //! @@ADDON error: WHY    (a fault: exit 1)
 //! ```
 //!
-//! Exit: 0 placed (or `none`); 1 a refusal (a conflicting member, an add-on for another build, a set without
-//! manifest.json, an add-on over xnuhost's 64 MiB limit, a read or write fault); 3 a wrong command line.
+//! Exit: 0 placed (or `none`); 1 a refusal (a conflicting member without `--replace`, an add-on for another
+//! build, a set without manifest.json, an add-on over xnuhost's 64 MiB limit, a read or write fault); 3 a wrong
+//! command line.
 
 use crate::a56gpu::trust_with;
 use oneios_common::json::{self, Value};
@@ -52,6 +53,8 @@ pub struct Placed {
     /// the addon's members, and how many of them the image set's sidecar lacked
     pub members: usize,
     pub added: usize,
+    /// how many of the sidecar's members the runtime's add-on replaced (`--replace`)
+    pub replaced: usize,
     /// the addon's CDHashes, and how many of them owner-trust.json did not list yet
     pub cdhashes: usize,
     pub new: usize,
@@ -213,7 +216,7 @@ pub fn finish(
 ) -> Result<Placed, String> {
     let (trust, manifest, new) = finish_trust(set, manifest, hashes)?;
     let manifest = json::dumps(&manifest, Some(2), false) + "\n";
-    Ok(Placed { addon: blob, trust, manifest, members, added, cdhashes: hashes.len(), new })
+    Ok(Placed { addon: blob, trust, manifest, members, added, replaced: 0, cdhashes: hashes.len(), new })
 }
 
 fn put(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -282,16 +285,22 @@ pub fn placed_line(placed: &Placed) -> String {
 
 /// What the placing put in owner-trust.json: the line before [`placed_line`].
 pub fn counts_line(placed: &Placed) -> String {
-    format!(
+    let mut line = format!(
         "addon-merge: {} members, {} of them new in the set's {ADDON}; the addon's {} CDHashes, {} of them new in \
          owner-trust.json",
         placed.members, placed.added, placed.cdhashes, placed.new
-    )
+    );
+    if placed.replaced > 0 {
+        line.push_str(&format!("; {} of them replaced from the runtime's add-on (--replace)", placed.replaced));
+    }
+    line
 }
 
 /// The placing for one staged set and runtime (`STAGE/image`, `STAGE/runtime`): Ok(Err(why)) when there is nothing
-/// to do, Ok(Ok(placed)) with the three new files, Err on a fault.
-pub fn for_set(set: &Path, runtime: &Path) -> Result<Result<Placed, String>, String> {
+/// to do, Ok(Ok(placed)) with the three new files, Err on a fault. With `replace`, a member both hold is taken
+/// from the runtime's add-on instead of refusing: the runtime update's newer plug-ins win over the sidecar's stale
+/// ones (the sidecar's own members otherwise stay). The default refuses such a member by name, never choosing.
+pub fn for_set(set: &Path, runtime: &Path, replace: bool) -> Result<Result<Placed, String>, String> {
     let manifest = set_manifest(set)?;
     let build = set_build(&manifest)?;
     let Some(path) = runtime_addon(runtime, &build) else {
@@ -315,22 +324,31 @@ pub fn for_set(set: &Path, runtime: &Path) -> Result<Result<Placed, String>, Str
         Some(bytes) => Some(addon::read(&bytes).map_err(|e| format!("{}: {e:#}", set.join(ADDON).display()))?),
         None => None,
     };
-    let (files, added, blob) = match &side {
+    let (files, added, blob, replaced) = match &side {
         // No sidecar of its own: the runtime's add-on is the set's, byte for byte (nothing to repack).
         None => {
             let added = runtime_files.len();
-            (runtime_files, added, blob)
+            (runtime_files, added, blob, 0)
         }
         Some(side) => {
-            let (files, added) = merge_files(side, &runtime_files)?;
+            let mut side = side.clone();
+            // A runtime update's newer plug-ins replace the sidecar's stale ones; anything else stays an error.
+            let replaced = if replace {
+                let whole_camera = runtime_files.iter().any(|(name, _, _)| name.starts_with("camera/"));
+                addon::replace(&mut side, &runtime_files, whole_camera).len()
+            } else {
+                0
+            };
+            let (files, added) = merge_files(&side, &runtime_files)?;
             let blob = addon::pack(&files).map_err(|e| format!("the merged add-on: {e:#}"))?;
-            (files, added, blob)
+            (files, added, blob, replaced)
         }
     };
     let hashes = hash_list(&files)?;
     let members = files.len();
-    let placed = finish(set, manifest, blob, &hashes, members, added)?;
-    if side.is_some() && placed.added == 0 && placed.new == 0 {
+    let mut placed = finish(set, manifest, blob, &hashes, members, added)?;
+    placed.replaced = replaced;
+    if side.is_some() && placed.added == 0 && placed.new == 0 && placed.replaced == 0 {
         return Ok(Err(format!(
             "the image set's {ADDON} already holds every member of the runtime's add-on, and owner-trust.json \
              already lists its CDHashes"
@@ -339,23 +357,27 @@ pub fn for_set(set: &Path, runtime: &Path) -> Result<Result<Placed, String>, Str
     Ok(Ok(placed))
 }
 
-const USAGE: &str = "usage: oneios-tool image addon-merge --stage STAGE --out DIR
+const USAGE: &str = "usage: oneios-tool image addon-merge --stage STAGE --out DIR [--replace]
   the staged runtime's boot add-on (STAGE/runtime/kernel/<build>/gpuaddon, else STAGE/runtime/kernel/gpuaddon) for
   the staged image set (STAGE/image): merged into the set's own kernel.kc.gpuaddon when it has one, or placed as the
   set's sidecar when it has none; DIR/kernel.kc.gpuaddon, DIR/owner-trust.json (the set's, with the add-on's
   CDHashes) and DIR/manifest.json (owner-trust's entry updated), and the last line `@@ADDON placed: ...`;
   `@@ADDON none: WHY` (DIR left empty) when the runtime has no add-on for the set's build or the set already holds
-  it; `@@ADDON error: WHY` (exit 1) for a member both hold differently, an add-on for another build, a set without
-  manifest.json or an add-on over 64 MiB. Reads only; writes only into DIR (an empty folder, or one not there yet).";
+  it; `@@ADDON error: WHY` (exit 1) for a member both hold differently (without --replace), an add-on for another
+  build, a set without manifest.json or an add-on over 64 MiB. --replace takes the runtime's members over the
+  sidecar's stale ones (a runtime update's newer plug-ins win); without it a member both hold differently is
+  refused by name. Reads only; writes only into DIR (an empty folder, or one not there yet).";
 
-/// `oneios-tool image addon-merge --stage STAGE --out DIR` (the app's root script, beside `a56_gpu_place`).
+/// `oneios-tool image addon-merge --stage STAGE --out DIR [--replace]` (the app's root script, beside `a56_gpu_place`).
 pub fn place_cmd(args: &[String]) -> i32 {
     let (mut stage, mut out) = (None, None);
+    let mut replace = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--stage" => stage = it.next().cloned(),
             "--out" => out = it.next().cloned(),
+            "--replace" => replace = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return 0;
@@ -376,7 +398,7 @@ pub fn place_cmd(args: &[String]) -> i32 {
             return Err(format!("{}: not a folder (the stage: image/ and runtime/)", stage.display()));
         }
         check_out(out)?;
-        match for_set(&stage.join("image"), &stage.join("runtime"))? {
+        match for_set(&stage.join("image"), &stage.join("runtime"), replace)? {
             Err(why) => Ok(format!("@@ADDON none: {why}")),
             Ok(placed) => {
                 write(&placed, out)?;
