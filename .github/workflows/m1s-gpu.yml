@@ -50,21 +50,21 @@ jobs:
           make -C misc codesign_allocate -j4
           cp misc/.libs/codesign_allocate "${{ github.workspace }}/out/cctools/codesign_allocate" 2>/dev/null || cp misc/codesign_allocate "${{ github.workspace }}/out/cctools/codesign_allocate"
           "${{ github.workspace }}/out/cctools/codesign_allocate" -h || true
-      - name: Fetch mesa-droidvm and iPhoneOS27.2.1.sdk
+      - name: Fetch mesa-droidvm and iPhoneOS16.5.sdk
         run: |
           set -euo pipefail
           scripts/setup/get-references.sh mesa-droidvm
           OUT="${{ github.workspace }}/out/radv-ios"
           mkdir -p "$OUT/dl"
-          curl -sSLfo "$OUT/dl/iPhoneOS27.2.1.sdk.tar.xz" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS27.2.1.sdk.tar.xz"
-          tar -C "$OUT" -xf "$OUT/dl/iPhoneOS27.2.1.sdk.tar.xz"
+          curl -sSLfo "$OUT/dl/iPhoneOS16.5.sdk.tar.xz" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -C "$OUT" -xf "$OUT/dl/iPhoneOS16.5.sdk.tar.xz"
       - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS
         run: |
           set -euo pipefail
           OUT="${{ github.workspace }}/out/radv-ios"
           SRC="$OUT/mesa"
           BUILD="$OUT/build"
-          SDK="$OUT/iPhoneOS27.2.1.sdk"
+          SDK="$OUT/iPhoneOS16.5.sdk"
           wrap=external/mesa-droidvm/subprojects/libdrm.wrap
           dir=$(sed -n 's/^directory = //p' "$wrap")
           url=$(sed -n 's/^source_url = //p' "$wrap")
@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="${{ github.workspace }}/out/radv-ios"
-          SDK="$OUT/iPhoneOS27.2.1.sdk"
+          SDK="$OUT/iPhoneOS16.5.sdk"
           TOOL="${{ github.workspace }}/tools/oneios-tool/target/release/oneios-tool"
           export IOS_CODESIGN_ALLOCATE="${{ github.workspace }}/out/cctools/codesign_allocate"
 
