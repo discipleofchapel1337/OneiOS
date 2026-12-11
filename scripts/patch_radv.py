@@ -1,0 +1,108 @@
+from pathlib import Path
+
+def patch_file(p, old, new):
+    txt = Path(p).read_text()
+    assert old in txt, f"pattern not found in {p}"
+    Path(p).write_text(txt.replace(old, new, 1))
+    print(f"patched {p}")
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/common/ac_gpu_info.c",
+    "   info->has_userptr = !info->is_virtio;",
+    "#ifdef HAVE_VDRM_DARWIN\n   info->has_userptr = true;\n#else\n   info->has_userptr = !info->is_virtio;\n#endif",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/common/ac_linux_drm.c",
+    """#ifdef HAVE_AMDGPU_VIRTIO
+   if (dev->is_virtio) {
+      assert(false);
+      return -1;
+   }
+#endif""",
+    """#ifdef HAVE_AMDGPU_VIRTIO
+#ifdef HAVE_VDRM_DARWIN
+   int amdvgpu_create_bo_from_user_mem(amdvgpu_device_handle dev, void *cpu, uint64_t size, amdvgpu_bo_handle *bo);
+   if (dev->is_virtio)
+      return amdvgpu_create_bo_from_user_mem(dev->vdev, cpu, size, &bo->vbo);
+#else
+   if (dev->is_virtio) {
+      assert(false);
+      return -1;
+   }
+#endif
+#endif""",
+)
+
+append_bo = """
+#ifdef HAVE_VDRM_DARWIN
+int amdvgpu_create_bo_from_user_mem(amdvgpu_device_handle dev, void *cpu, uint64_t size, amdvgpu_bo_handle *bo)
+{
+   struct amdgpu_ccmd_gem_new_req req = {
+      .hdr = AMDGPU_CCMD(GEM_NEW, sizeof(req)),
+      .blob_id = p_atomic_inc_return(&dev->next_blob_id),
+   };
+   req.r.alloc_size = size;
+   req.r.phys_alignment = 4096;
+   req.r.preferred_heap = AMDGPU_GEM_DOMAIN_GTT;
+   req.r.flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+
+   uint32_t kms_handle = vdrm_darwin_bo_create_user(dev->vdev, cpu, size, VIRTGPU_BLOB_FLAG_USE_MAPPABLE, req.blob_id, &req.hdr);
+   if (kms_handle == 0) return -1;
+
+   uint32_t res_id = vdrm_handle_to_res_id(dev->vdev, kms_handle);
+   amdvgpu_bo_handle out = calloc(1, sizeof(struct amdvgpu_bo));
+   if (!out) { vdrm_bo_close(dev->vdev, kms_handle); return -1; }
+   out->dev = dev;
+   out->size = size;
+   out->host_blob = create_host_blob(kms_handle, res_id, size, &req);
+
+   simple_mtx_lock(&dev->handle_to_vbo_mutex);
+   _mesa_hash_table_u64_insert(dev->handle_to_vbo, out->host_blob->handle, out);
+   simple_mtx_unlock(&dev->handle_to_vbo_mutex);
+
+   p_atomic_set(&out->refcount, 1);
+   *bo = out;
+   return 0;
+}
+#endif
+"""
+p_bo = Path("out/radv-ios/mesa/src/amd/common/virtio/amdgpu_virtio_bo.c")
+p_bo.write_text(p_bo.read_text() + append_bo)
+print("patched amdgpu_virtio_bo.c")
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c",
+    "   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
+    "#ifdef HAVE_VDRM_DARWIN\n   info->syncobj_sync_type = vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev));\n#else\n   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);\n#endif",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/oneios/oneios_drm.c",
+    """int
+drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
+{
+   (void)flags;
+   (void)devices;
+   (void)max_devices;
+   return 0;   /* nothing to enumerate: a process asks oneios_drm_open() */
+}""",
+    """int
+drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
+{
+   (void)flags;
+   if (!devices) return 1;
+   if (max_devices <= 0) return 0;
+   struct oneios_drm_device *d = calloc(1, sizeof(*d));
+   if (!d) return -1;
+   d->device.nodes = d->nodes;
+   d->device.available_nodes = 1 << DRM_NODE_RENDER;
+   d->device.bustype = DRM_BUS_PCI;
+   d->device.businfo.pci = &d->bus;
+   d->device.deviceinfo.pci = &d->info;
+   memcpy(d->render, "/dev/null", 10);
+   d->nodes[DRM_NODE_RENDER] = d->render;
+   devices[0] = &d->device;
+   return 1;
+}""",
+)
