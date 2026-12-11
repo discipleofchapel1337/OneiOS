@@ -287,6 +287,11 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("image") && args.get(2).map(String::as_str) == Some("corefp-place") {
         std::process::exit(oneios_corefp::place::main(&args[3..]));
     }
+    // `corefp fetch` (oneios-corefp fetch): Apple Music's APKs from APKPure into a folder, for
+    // `image corefp-place --apk` when Apple Music is not installed (the app's root script)
+    if args.get(1).map(String::as_str) == Some("corefp") && args.get(2).map(String::as_str) == Some("fetch") {
+        std::process::exit(oneios_corefp::fetch::main(&args[3..]));
+    }
     // `image sapd-patch` (oneios-sapd): stage the opt-in storefront-signing service (sapd) and the
     // hakios Mescal inject library into an already-built set (docs/sapd.md)
     if args.get(1).map(String::as_str) == Some("image") && args.get(2).map(String::as_str) == Some("sapd-patch") {

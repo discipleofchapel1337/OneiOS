@@ -1267,7 +1267,10 @@ dependencies = [
  "anyhow",
  "apk-info-zip",
  "clap",
+ "crc32fast",
  "oneios-common",
+ "regex",
+ "ureq",
 ]
 
 [[package]]

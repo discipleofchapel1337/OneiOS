@@ -48,6 +48,9 @@ DEST=${REF_DIR:-$REPO/external}
 #                   binaries and its Python tools are never taken.
 # OneiOS-A56        Musicalista/OneiOS-A56, the other A56 fork: runtime/xnuhost/amdgpu (e7d56f2, the C virglrenderer amdgpu
 #                   native context the Rust gpu3d_amdgpu is written from), userland/metal/amdgpu (the guest probe).
+# Apkeep            EFF's APK downloader (MIT): fetches Apple Music's APKs from APKPure (no account) for
+#                   oneios-tool image corefp-place --apk on the phone when Apple Music is not installed.
+#                   Built from source for the host and aarch64-linux-android (bin/apkeep in the runtime).
 TABLE='
 virglrenderer        https://github.com/Droid-VM/virglrenderer.git        7e17c8e814e963912fc1e4e737137a31b5efa027 wip/hackintosh
 crosvm               https://github.com/Droid-VM/crosvm.git               f82707d2cbd8d1666cd11428157ddb45c4d61282 wip/hackintosh
@@ -68,6 +71,7 @@ gunyah_host_mod      https://github.com/Droid-VM/gunyah_host_mod.git      44e8ae
 XnuPrelink           https://github.com/UniXNU/XnuPrelink.git             9b950f2e104da77f494e8f2735c6f044f0e4db4d main
 Jesvi-iOS            https://github.com/jesvi-eulah/Jesvi-iOS.git         a13e4060dbc81b9db54f4688efbd51e695998420 main
 OneiOS-A56           https://github.com/Musicalista/OneiOS-A56.git        c83b9cae30207d8256cdbf1ad6bb4d81405df8cd main
+Apkeep               https://github.com/EFForg/apkeep.git                 3356f137e34b50c3ae198d23d09dd2aab8799310 v1.1.0
 '
 # Extra table (-a or by name): read-only references, nothing to build on.
 # UniXNU-shennong   Xiaomi 14 Pro (SM8650): the only public iPhone iOS 27.0.1 (24A446, iPhone17,1) OS profile. No licence.

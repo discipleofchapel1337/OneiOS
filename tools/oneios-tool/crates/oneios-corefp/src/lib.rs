@@ -10,6 +10,7 @@
 pub mod boot;
 pub mod deps;
 pub mod elf;
+pub mod fetch;
 pub mod patch;
 pub mod place;
 pub mod run;

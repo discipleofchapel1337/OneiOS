@@ -189,6 +189,17 @@ root's `corefp-place APK`, which checks every line and moves the files into `ima
 `image.ids` and `manifest.json` atomically. [corefp.md](corefp.md) has it, and what the boot must show. Host-tested
 (not phone-booted).
 
+**When Apple Music is not installed (2026-12-11).** `oneios-tool corefp fetch --out DIR` downloads Apple
+Music's APKs from APKPure into an empty DIR, for `corefp-place --apk` above: the newest build of
+`com.apple.android.music` (then `com.apple.android.music.india`) holding `lib/arm64-v8a/libCoreFP.so` (an
+`.apk`, or an `.xapk` bundle when APKPure splits the build; `corefp-place --apk` reads either). The protocol
+is EFF apkeep's APKPure backend (`external/Apkeep` at the pin in `scripts/setup/get-references.sh`, MIT),
+re-implemented with plain streaming GETs — APKPure's CDN answers HEAD with 405, so the resumable downloader
+cannot be used. It prints one `@@APKFET file: NAME SHA256 BYTES` line, then `@@APKFET fetched: ...`;
+`@@APKFET none:` (exit 0, DIR left empty) when no package has an arm64 build with the library. The fetched
+APKs are never installed or trusted: `corefp-place` only extracts the library, whose CDHash the set's
+`owner-trust.json` then pins. Host-tested (not phone-booted).
+
 For `auto`, `kvm`, or `gunyah`, the builder inspects the sibling kernel build record (`xnu.macho.build.json` /
 `${kernel%.kc}.build.json`) and refuses a hosted `oneios_hosted_defconfig` (`CONFIG_XNU_HOSTED=y`) kernel unless
 `--allow-hosted-kernel` is passed, and writes `vm-backend=<val>` and `hw-backend=auto` into
