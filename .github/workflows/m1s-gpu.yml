@@ -120,7 +120,8 @@ jobs:
           # Extract 24B156 NativeAdrenoMetal.bundle from v0.1.72 runtime
           mkdir -p out/rt0172 out/artifact
           curl -sSLfo out/rt0172/rt.tar.zst "https://github.com/akshaynexus/OneiOS/releases/download/v0.1.72/oneios-runtime-0.1.72-arm64.tar.zst"
-          tar -I zstd -C out/rt0172 -xf out/rt0172/rt.tar.zst ./lib/guest/24B156/NativeAdrenoMetal.bundle
+          tar -I zstd -C out/rt0172 --wildcards -xf out/rt0172/rt.tar.zst '*NativeAdrenoMetal.bundle*'
+          find out/rt0172/ -type d -name "NativeAdrenoMetal.bundle" 
           B=out/artifact/OneiOSRadeonMetal.bundle
           cp -R out/rt0172/lib/guest/24B156/NativeAdrenoMetal.bundle "$B"
 
