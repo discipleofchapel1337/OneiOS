@@ -228,6 +228,21 @@ The owner, 2026-11-24: the two metal2vulkan efforts are one stack on rt; the 624
 | The GPU memory row (`CommandPoolRow.inc`'s `GM` line, weak `m2v_memory_census`) | rt has the figures in its gauges | the bridge answers `m2v_memory_census` from rt's gauges (`abi/device.rs`; words in its comment); `s` (spares) is 0 on rt |
 | The render-pass split counters (the `RP` line) | rt counted no splits | **rt 0008**: `Metrics::render_pass_splits` and `render_pass_barrier_splits`; the bridge counts the render encoders |
 
+### Vulkan pipeline cache checkpoints
+
+The pinned runtime already stores validated, driver-specific pipeline cache blobs and writes on device
+drop. An iOS guest process can exit without that drop. Previously, growth below the normal one-eighth
+write threshold would stay unwritten indefinitely unless a later compilation made the blob large enough.
+Patch 0037 lets the existing reaper save observed small growth once it is quiet, at least five seconds
+later. The delay scales with the whole blob size (2 MiB/s budget for small-growth writes); substantial
+growth follows the existing policy. Unchanged, read-only, or unavailable caches do not schedule writes.
+This keeps the same cache directory, driver header, checksum, and atomic replacement. Drivers that do not
+report Vulkan pipeline cache growth are unaffected. This does not enable a new driver disk cache.
+
+The shutdown-loss case was highlighted by [iDroid #22](https://github.com/tiann/iDroid/pull/22);
+OneiOS checkpoints in its existing guest Vulkan runtime rather than using iDroid's Android GPU-host
+shutdown hook.
+
 Its findings that hold for rt too: the pipeline cache and preprocess-pool commits do not matter on Turnip (no
 `VK_EXT_device_generated_commands`, so rt refuses indirect command buffers there). The posters'
 `OutOfMemory(Device)` it saw on the old runtime is to be checked on the phone with the rt add-on.
