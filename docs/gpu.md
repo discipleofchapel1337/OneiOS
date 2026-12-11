@@ -1176,7 +1176,9 @@ hardware scaling or a performance improvement.
 xnuhost waits for transfer completion before queuing the buffer to KMS and answering the guest
 flush. If startup, import, or a safely completed copy fails, it uses the existing CPU path. If
 a transfer might still be writing, the session stops rather than letting the CPU or KMS reuse
-the buffer. The switch is off by default. On a phone, verify a nonzero `GPU copied` count in the
+the buffer. GPU blit defaults to on only for Galaxy S24 Ultra (`SM-S928`) in DRM Takeover.
+That profile also defaults `gpu-kgsl-ui-rb=1`; both switches default to `0` elsewhere, and
+explicit config values (including `0`) take precedence. On a phone, verify a nonzero `GPU copied` count in the
 DRM damage log and measure presented frame gaps as well as copy time. The log separates CPU and GPU bytes;
 its damage percentage includes both. Host tests cover copy
 geometry and the wire format; actual phone support, FPS and temperature gains are unverified.
