@@ -55,31 +55,31 @@ jobs:
             cd "$PREFIX/src/cctools-port/cctools"
             mkdir -p "$PREFIX/include/dispatch"
             cat <<'DISPATCH' > "$PREFIX/include/dispatch/dispatch.h"
-#ifndef _ONEIOS_DISPATCH_STUB_H
-#define _ONEIOS_DISPATCH_STUB_H
-#include <stddef.h>
-#include <stdint.h>
-#ifdef __cplusplus
-extern "C" {
-#endif
-typedef long dispatch_once_t;
-typedef void *dispatch_queue_t;
-typedef void (^dispatch_block_t)(void);
-static inline void dispatch_once(dispatch_once_t *pred, dispatch_block_t block) {
-    if (*pred == 0) { *pred = 1; block(); }
-}
-static inline dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags) {
-    (void)identifier; (void)flags; return NULL;
-}
-static inline void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t)) {
-    (void)queue;
-    for (size_t i = 0; i < iterations; i++) block(i);
-}
-#ifdef __cplusplus
-}
-#endif
-#endif
-DISPATCH
+            #ifndef _ONEIOS_DISPATCH_STUB_H
+            #define _ONEIOS_DISPATCH_STUB_H
+            #include <stddef.h>
+            #include <stdint.h>
+            #ifdef __cplusplus
+            extern "C" {
+            #endif
+            typedef long dispatch_once_t;
+            typedef void *dispatch_queue_t;
+            typedef void (^dispatch_block_t)(void);
+            static inline void dispatch_once(dispatch_once_t *pred, dispatch_block_t block) {
+            if (*pred == 0) { *pred = 1; block(); }
+            }
+            static inline dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags) {
+            (void)identifier; (void)flags; return NULL;
+            }
+            static inline void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t)) {
+            (void)queue;
+            for (size_t i = 0; i < iterations; i++) block(i);
+            }
+            #ifdef __cplusplus
+            }
+            #endif
+            #endif
+            DISPATCH
             sed -i 's/.*Required library lib.*/echo skipping/' configure
             ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
               CC=clang CXX=clang++ CPPFLAGS="-I$PREFIX/include -fblocks" LDFLAGS="-Wl,-rpath,$PREFIX/lib -lBlocksRuntime" \
