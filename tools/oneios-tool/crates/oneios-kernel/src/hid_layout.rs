@@ -1,5 +1,6 @@
 //! `oneios-tool kernel layout hid` (was kernel/patches/oneios-hosted/hid/layout.py): the record of the original
-//! IOHIDDevice in the iPhone18,2 24A446 kernelcache, for OriginalHidDeviceABI.h and the bindings of build_oneios_hid.
+//! IOHIDDevice in the iPhone18,2 24B156 kernelcache by default (24A446's beside it), for OriginalHidDeviceABI.h and
+//! the bindings of build_oneios_hid.
 //! What is read and from where: layout.rs.
 // SPDX-License-Identifier: MIT
 
@@ -14,9 +15,9 @@ const BUNDLE: &str = "com.apple.iokit.IOHIDFamily";
 pub fn main(args: Args) -> Result<()> {
     let root = layout::repo(&args.repo);
     let kernelcache =
-        args.kernelcache.clone().unwrap_or_else(|| root.join("out/kernel-inputs/24A446/kernelcache.macho"));
+        args.kernelcache.clone().unwrap_or_else(|| root.join("out/kernel-inputs/24B156/kernelcache.macho"));
     let out =
-        args.out.clone().unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/hid/IOHIDDevice-24A446-v54.json"));
+        args.out.clone().unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/hid/IOHIDDevice-24B156-v54.json"));
     let record = layout::class_record(&root, &args, &kernelcache, &out, &[format!("{CLASS}@{BUNDLE}")])?;
     let cls = gen::key(gen::key(&record, "classes")?, CLASS)?;
     let stores = gen::key_list(cls, "stores_vtable")?;

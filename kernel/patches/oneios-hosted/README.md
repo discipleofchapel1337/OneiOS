@@ -625,9 +625,10 @@ No numbered patch: an archive (`oneios-tool kernel gen hid`, hooked into `kernel
 `oneios_hid_input_start`, is the last call of `oneios_drivers_start` (`drivers/bridge/OneiOSBridge.c`).
 `hid/README.md` has the files, the evidence for the layout header, the buttons table and the log lines.
 
-- `hid/OriginalHidDeviceABI.h`: the layout of the collection's original `IOHIDDevice` (24A446 iPhone18,2), checked
-  at every build against what the kernelcache says (`hid/IOHIDDevice-24A446-v54.json`): 207 vtable slots with their
-  pointer-authentication discriminators, 0xd0 bytes. Any driver that subclasses `IOHIDDevice` includes it.
+- `hid/OriginalHidDeviceABI.h`: the layout of the collection's original `IOHIDDevice` (iPhone18,2, 24B156's
+  record by default with 24A446's beside it), checked at every build against what the kernelcache says
+  (`hid/IOHIDDevice-<build>-v54.json`): 207 vtable slots with their pointer-authentication discriminators, 0xd0 bytes.
+  Any driver that subclasses `IOHIDDevice` includes it.
 - UniXNU's NativeHidInput as two devices (touch screen, buttons) fed by UniXNU-droidvm's virtio-input transport
   from xnuhost's `/arm-io/input-0`; `drivers/brightness/OneiOSALSDevice.cpp` built against the same header.
 - It needs three pairs in the collection that were wrong or missing until 2026-11-11 (fable-prelink has them):

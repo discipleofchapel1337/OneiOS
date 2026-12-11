@@ -1489,7 +1489,7 @@ the same seed and a Data store carried on from the #81 boots), and backboardd ab
 to build render pipeline`. xnuhost had a fallback to the runtime's `kernel/gpuaddon` (v0.1.39), but no release
 carried one. Now `scripts/release/release.sh` packs each plug-in it builds also as the runtime's boot addon
 (`runtime/package.sh` `METAL_BOOT_ADDON=1`: the default build's `NativeAdrenoMetal.gpuaddon` as `kernel/gpuaddon`,
-24B156's as `kernel/24B156/gpuaddon`, each with its `.cdhashes`; about 9.5 MB each), and xnuhost, when the image set
+24A446's as `kernel/24A446/gpuaddon`, each with its `.cdhashes`; about 9.5 MB each), and xnuhost, when the image set
 has no `kernel.kc.gpuaddon`, takes `kernel/<the set's build>/gpuaddon`, else `kernel/gpuaddon`, only when every
 `addons/*.bundle/oneios-target` in it names the set's build; its CDHashes join this boot's trust cache
 (`imageset.rs` `trustcaches_trusting`), so the image's `owner-trust.json` is not rewritten. The kernel writes the

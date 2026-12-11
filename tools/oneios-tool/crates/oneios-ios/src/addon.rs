@@ -9,7 +9,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The sidecar's limit in xnuhost.
 pub const ADDON_MAX: usize = 64 << 20;
@@ -292,13 +292,45 @@ fn check_patch(ledger: &serde_json::Value, path: &str, digest: &str) -> Result<(
     Ok(())
 }
 
+/// Both required release kernels, allowing either build at `kernel/` and the other at `kernel/<build>/`.
+/// Read the default's provenance, but never infer the required set from the directories that happen to exist:
+/// that would let an incomplete release omit a kernel and its authentication checks altogether.
+fn kernel_dirs(stage: &Path) -> Result<Vec<(String, PathBuf)>> {
+    use std::fs;
+    let kernel = stage.join("kernel");
+    let read_profile = |dir: &Path| -> Result<String> {
+        let path = dir.join("xnu.macho.build.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).with_context(|| path.display().to_string())?)
+                .with_context(|| path.display().to_string())?;
+        value["profile"]
+            .as_str()
+            .map(str::to_string)
+            .with_context(|| format!("{}: missing kernel profile", path.display()))
+    };
+    let profiles = [("24A446", "ios-27.0.1-24A446"), ("24B156", "ios-27.2.1-24B156")];
+    let default_profile = read_profile(&kernel)?;
+    if !profiles.iter().any(|(_, profile)| *profile == default_profile) {
+        bail!("unsupported default kernel profile {default_profile:?}");
+    }
+    profiles
+        .into_iter()
+        .map(|(build, profile)| {
+            let dir = if profile == default_profile { kernel.clone() } else { kernel.join(build) };
+            if read_profile(&dir)? != profile {
+                bail!("{}: expected kernel profile {profile}", dir.display());
+            }
+            Ok((build.to_string(), dir))
+        })
+        .collect()
+}
+
 /// Read-only release validation; this neither installs add-ons nor changes guest policy.
 pub fn check_release(stage: &Path, source: &Path) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::fs;
     let mut failed = false;
-    let kernel = stage.join("kernel");
-    for (build, dir) in [("24A446", kernel.clone()), ("24B156", kernel.join("24B156"))] {
+    for (build, dir) in kernel_dirs(stage)? {
         let mut report = |name: &str, result: Result<()>| match result {
             Ok(()) => println!("auth add-on {build}: INCLUDED {name}"),
             Err(e) => {
@@ -542,8 +574,12 @@ mod tests {
             .collect();
         let bytes = pack(&files).unwrap();
         let ledger = cdhashes(&files);
-        for dir in [&kernel, &secondary] {
-            fs::write(dir.join("xnu.macho.build.json"), serde_json::json!({"patches":records}).to_string()).unwrap();
+        for (dir, profile) in [(&kernel, "ios-27.0.1-24A446"), (&secondary, "ios-27.2.1-24B156")] {
+            fs::write(
+                dir.join("xnu.macho.build.json"),
+                serde_json::json!({"profile":profile,"patches":records}).to_string(),
+            )
+            .unwrap();
             fs::write(dir.join("gpuaddon"), &bytes).unwrap();
             fs::write(dir.join("gpuaddon.cdhashes"), &ledger).unwrap();
         }
@@ -562,6 +598,25 @@ mod tests {
         assert!(check_release(&stage, &source).is_err());
         fs::write(secondary.join("gpuaddon"), &bytes).unwrap();
         fs::write(secondary.join("xnu.macho.build.json"), "{}").unwrap();
+        assert!(check_release(&stage, &source).is_err());
+
+        // Switching the default preserves both required builds, and neither can borrow the other's provenance.
+        let record = |profile: &str| serde_json::json!({"profile":profile,"patches":records}).to_string();
+        fs::write(secondary.join("xnu.macho.build.json"), record("ios-27.0.1-24A446")).unwrap();
+        assert!(check_release(&stage, &source).is_err());
+        let secondary = {
+            let moved = kernel.join("24A446");
+            fs::rename(&secondary, &moved).unwrap();
+            moved
+        };
+        fs::write(kernel.join("xnu.macho.build.json"), record("ios-27.2.1-24B156")).unwrap();
+        assert!(check_release(&stage, &source).is_ok());
+        for bad in ["{}".to_string(), "not JSON".to_string(), record("unknown-24B156")] {
+            fs::write(kernel.join("xnu.macho.build.json"), bad).unwrap();
+            assert!(check_release(&stage, &source).is_err());
+        }
+        fs::write(kernel.join("xnu.macho.build.json"), record("ios-27.2.1-24B156")).unwrap();
+        fs::remove_dir_all(&secondary).unwrap();
         assert!(check_release(&stage, &source).is_err());
         fs::remove_dir_all(&root).unwrap();
     }

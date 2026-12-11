@@ -20,12 +20,42 @@ a patch changed is stale), and it unpacks the boot addon to confirm it really ca
 `addons/liboneios-{appleid,activation,location,fairplay}.dylib` and that `gpuaddon.cdhashes` names
 each one's CDHash recomputed from the addon's own bytes. A name in the list is not enough: a mismatched
 addon/list pair is refused. `cargo test -p oneios-ios addon::tests::release_` covers a complete archive,
-a missing dylib, a stale list and a stale patch record.
+a missing dylib, a stale list and a stale patch record. Both supported build records are required,
+whether 24B156 or 24A446 occupies the root; the gate does not silently accept a missing secondary kernel.
 
 To build a local release with fresh hosted kernels before the public kernel pins are updated, set
 both `ONEIOS_RELEASE_KERNEL_24A446` and `ONEIOS_RELEASE_KERNEL_24B156` to the source-built output
 directories. Supply the original `xnu.macho` and its build record, not a prelinked kernelcache.
-Both kernels still pass the normal package checks and the exact auth patch checks.
+Both kernels still pass the normal package checks and the exact auth patch checks. In the current
+layout, 24B156 occupies `kernel/` and `lib/guest/`, and 24A446 occupies `kernel/24A446/` and
+`lib/guest/24A446/`. The first line of `kernel/release-kernel.txt` selects the default kernel;
+`runtime.json` records its profile. Older releases used 24A446 at the root.
+
+## Pending 0.1.73 build (2026-12-11)
+
+**Not published. Build and host-test validation are pending; this candidate has not been phone-booted.**
+The planned full build includes the runtime, APK, and separate SAPD kit.
+
+- **Versions:** runtime target 0.1.73. The app checkout is already OneOS 0.5.152 (versionCode 281),
+  [commit 743a2c1a](https://github.com/akshaynexus/OneOS/commit/743a2c1aadef5158f272331ce2ff5133b55d1cdb),
+  newer than the published 0.5.150 APK; no extra app version bump is needed.
+- **Packaging and compatibility:** 24B156 becomes the default kernel and guest plug-in layout;
+  24A446 remains included in its own subdirectories. The release gate checks both supported kernel
+  layouts and refuses incomplete, mismatched or stale auth materials. Selecting iOS 16.5 (20F66)
+  still uses the 24A446 kernel and pairing files, independent of the archive's default.
+- **Apple authentication:** both iOS 27 boot add-ons retain the Apple ID, activation, location and
+  FairPlay companions, with exact hosted 0118/0124 patch checks. The separate SAPD kit remains
+  enabled in the full release build. Apple's assets and daemons are not redistributed, and inclusion
+  of these components is not evidence of successful sign-in or FairPlay playback.
+- **Display:** includes unchanged-frame skipping and damaged-tile copies from
+  [PR #227](https://github.com/akshaynexus/OneiOS/pull/227).
+- **Host tests:** extends the audio test's warmup before measuring clock drift, following the
+  guest-only drift correction in [PR #226](https://github.com/akshaynexus/OneiOS/pull/226), and uses
+  fixed-size pixel chunks in the GPU test for current Clippy. These are test changes; the candidate's
+  complete host-test and artifact results must be recorded before marking the release validated.
+
+The packaging and test follow-ups above are local changes pending a commit link. No new phone proof
+is claimed for any item in this candidate.
 
 ## What a release is
 
@@ -63,14 +93,14 @@ window) around a ustar archive of regular files, `runtime.json` first, no top fo
 | `bin/xnuhost`, other `bin/*` | the booter and its helpers, arm64 Android, built from the Rust workspace `runtime/Cargo.toml` by `oneios-tool build runtime` (cargo, linked by NDK 28.2.13676358's clang; [runtime/RUST.md](../runtime/RUST.md)). Without a runtime workspace: a placeholder (`runtime/package/placeholder-xnuhost.rs`, built by rustc alone, 1104 bytes; the C one was 968) that prints `xnuhost: not built yet ...` and exits 2. Optional `bin/oneios-gunyah` (static, built when `runtime/gunyah/Cargo.toml` is present or required with `oneios-tool build package --with-gunyah`, [gunyah.md](gunyah.md)) is included when staged and recorded as `"gunyah_runner": "bin/oneios-gunyah"` in `runtime.json` (omitted when absent) |
 | `bin/gpuctl`, `bin/bridgectl`, `bin/wifictl`, `bin/brightctl`, `bin/batteryctl`, `bin/thermalctl`, `bin/sensorctl`, `bin/displayctl, `bin/camctl`, `bin/encctl` | the phone checks, each a tool of its own that runs as root with One UI up (`docs/gpu.md`, `runtime/bridges/README.md`, `runtime/bridges/brightness/README.md`, `runtime/bridges/battery/README.md`, `runtime/bridges/thermal/README.md`, `runtime/bridges/sensors/README.md`, `runtime/display/README.md`, `runtime/bridges/camera/README.md`, `runtime/bridges/encoder/README.md`). The fork's **Hardware checks** screen runs them from the staged runtime (`oneios_root.sh check <id>`, the fork's `docs/oneios.md`) |
 | `bin/oneios-tool` | the Rust tools (`tools/oneios-tool`) for `aarch64-linux-android`, linked for API 30 by the NDK's clang and stripped (`oneios-tool build package` step 1b, [building.md](building.md) section 4). The OneOS app runs it as root from the staged runtime, one `oneios-tool serve` per flow (`oneios_root.sh tool`, [../oneos/interface.md](../oneos/interface.md) section 9) |
-| `lib/profiles/*.toml` | this repository's IPSW profiles (`profiles/`: the members' names, sizes and hashes, no Apple file), and its host records (`profiles/host-*.toml`: what is known of each host phone, read by no code; the S24 Ultra's names every model number, the SM-S928W too), for the phone's `oneios-tool serve` `fetch`: the OneOS app's Make iOS image fetches the IPSW's members with `$STAGE/runtime/lib/profiles/ios-27.0.1-iPhone18-2.toml`, and on a Galaxy A56 with `ios-16.5-a56.toml` (iOS 16.5 20F66, Apple's pins since 2026-11-23; docs/a56.md; `runtime/package/test.sh` checks it is packed) (a package path has no comma; `oneios-tool build package` step 1c) |
+| `lib/profiles/*.toml` | this repository's IPSW profiles (`profiles/`: the members' names, sizes and hashes, no Apple file), and its host records (`profiles/host-*.toml`: what is known of each host phone, read by no code; the S24 Ultra's names every model number, the SM-S928W too), for the phone's `oneios-tool serve` `fetch`: the OneOS app's Make iOS image fetches the IPSW's members with `$STAGE/runtime/lib/profiles/ios-27.2.1-iPhone18-2.toml` by default (27.0.1 remains selectable), and on a Galaxy A56 with `ios-16.5-a56.toml` (iOS 16.5 20F66, Apple's pins since 2026-11-23; docs/a56.md; `runtime/package/test.sh` checks it is packed) (a package path has no comma; `oneios-tool build package` step 1c) |
 | `lib/switches.json` | (since 2026-11-25) xnuhost's switch catalog, `oneios-tool switches --json` of the tree the package is made from (`oneios-tool build package` step 1d; the list is `runtime/switches`, from which xnuhost's `switches:` line is made): every switch of [switches.md](switches.md) with its rule, default, off value, group, title, help and phone state, and every other key of xnuhost.conf with its rule. The OneOS app's Switches screen reads it with `bin/oneios-tool switches --json --runtime DIR` and changes the image's `overlay/userland/xnuhost.conf` with `bin/oneios-tool conf` ([tools/oneios-tool/README.md](../tools/oneios-tool/README.md) "switches and conf"); `runtime/package/test.sh` checks it is packed, version 1, and reads back as the tree's catalog. About 38 KB |
 | `lib/devices.json` | (since 2026-12-03, enriched 2026-12-07) host-phone manifest (`oneios-tool devices --json`): per-device models, SoCs, platforms, `takeover`, `tested`, user-facing `note`, supported `images`, and top-level `images` catalog (`24A446`, `24B156`, `20F66`). Also committed at the repo root (`devices.json`) for offline/pre-stage fetch |
 | `lib/checks.json` | (since 2026-12-07) hardware-check catalog (`oneios-tool checks --json`), paired with `oneios-tool checks classify <id> --exit N\|--timeout S --kv` invoked by `oneios_root.sh check` so tool-specific stdout parsing stays in OneiOS |
 | `lib/kb/<build>/*` | (since 2026-12-07) prelink pairing files (`kb.json`, `profile.toml`, `reviewed.json`, `pairs.json`, `stubs.json`, `lead.json`, `user.json`, `match/fixtures/*`) for each supported Apple build (`24A446`, `24B156`), indexed in `runtime.json` under `"kbs"`. Replaces the ~42k lines previously bundled inside the OneOS APK (`assets/kb*`) so runtime updates carry their own pairing updates |
 | `scripts/*` | `runtime/scripts/*` (`scripts/oneios_switch.sh` and `scripts/oneios_return.sh`, mode `0755`), installed atomically into `$STAGE/` by `oneios_root.sh` on runtime staging/switch |
 | `kernel/xnu.macho`, `kernel/xnu.macho.build.json` | the XNU that `kernel/` builds from Apple's open source, and its build record. Only when a kernel was built |
-| `kernel/gpuaddon`, `kernel/<build>/gpuaddon` and their `.cdhashes` | (since 2026-11-28, issue #86; `METAL_BOOT_ADDON=1` given to `oneios-tool build package`, which `scripts/release/release.sh` sets) each Metal plug-in of `lib/guest/` plus `camera/H9ISP.mediacapture` plus the 3 in-tree `BSD-2-Clause-Patent` compatibility shims (`addons/liboneios-appleid.dylib`, `addons/liboneios-activation.dylib`, `addons/liboneios-location.dylib`, built via `oneios-tool build guest compat` and signed with `oneios-tool ios sign`) as a boot addon (`oneios-tool ios addon --metal ... --camera ... --compat ...`, NGPUADD2, about 9.7 MB) with its `.cdhashes` list (including all 3 compat shim CDHashes): xnuhost hands the one for the image set's build to the kernel when the set has no `kernel.kc.gpuaddon` and trusts all listed CDHashes automatically, so a runtime update replaces the Metal plug-in, capture plug-in, and compatibility shims atomically ([gpu.md](gpu.md), "A runtime update brings its plug-in"; hosted `0031`, `0090`) |
+| `kernel/gpuaddon`, `kernel/<build>/gpuaddon` and their `.cdhashes` | (since 2026-11-28, issue #86; `METAL_BOOT_ADDON=1` given to `oneios-tool build package`, which `scripts/release/release.sh` sets) each Metal plug-in of `lib/guest/` plus `camera/H9ISP.mediacapture` plus the three in-tree `BSD-2-Clause-Patent` compatibility shims and FairPlay companion (`addons/liboneios-appleid.dylib`, `addons/liboneios-activation.dylib`, `addons/liboneios-location.dylib`, `addons/liboneios-fairplay.dylib`, built via `oneios-tool build guest compat` and signed with `oneios-tool ios sign`) as a boot addon (`oneios-tool ios addon --metal ... --camera ... --compat ...`, NGPUADD2, about 9.7 MB) with its `.cdhashes` list (including all four companion CDHashes): xnuhost hands the one for the image set's build to the kernel when the set has no `kernel.kc.gpuaddon` and trusts all listed CDHashes automatically, so a runtime update replaces the Metal plug-in, capture plug-in, and compatibility shims atomically ([gpu.md](gpu.md), "A runtime update brings its plug-in"; hosted `0031`, `0090`) |
 | `lib/guest/NativeAdrenoMetal.bundle/*`, `lib/guest/NativeAdrenoMetal.build.json`, `lib/guest/camera/H9ISP.mediacapture`, `lib/guest/NOTICE` | the guest's own iOS plug-ins (since 2026-11-24, when `oneios-tool build package` is given `METAL_DIR` and `CAMERA_DIR`; `scripts/release/release.sh` builds them from HEAD): the Metal plug-in as `userland/metal/build.sh` leaves it, with its build record (target, CDHashes, the sources' pins), and the capture plug-in. Our builds from source, linked against stubs of the SDK, signed ad hoc; no Apple code (the check below). The phone's Make iOS image seeds them into the image it makes when the bundle's `oneios-target` is that image's ([image-format.md](image-format.md), "The Metal plug-in of an image made on the phone"). `lib/guest/NOTICE`: the licences of the sources (metal2vulkan GPL-2.0-or-later or LGPL-3.0-or-later, Mesa MIT and the rest of its LICENSING.md, NativeMetal, NativeAdreno, AdrenoPM4 MIT, Droid-VM-UniXNU, NativeMobileDisplay BSD-2-Clause-Patent; their texts from `external/`) and where their source is (URL and commit). About 36 MB unpacked |
 | `lib/guest/OneiOSRadeonMetal.bundle/*`, `lib/guest/OneiOSRadeonGL.bundle/*` and their `.build.json` | the Galaxy A56's GPU plug-ins for iOS 16.5 (since 2026-11-25, when `oneios-tool build package` is given `METAL_AMD_DIR`, step 3c; `scripts/release/release.sh` builds them from HEAD, or `--metal-amd-dir DIR`, or leaves them out with `--no-metal-amd`): the Metal layer of Jesvi-iOS on Mesa radeonsi and the OpenGL ES layer (iOSPlus10's NegroniGL), each with its build record (`oneios-tool ios bundle-record`: target `iPhone10,3 20F66`, the CDHash of each Mach-O, the sources' pins). Beside the Adreno plug-in, never instead of it; checked by the same rule (our own ad hoc signed iOS code only, each file the CDHash its record lists). `lib/guest/NOTICE` adds Mesa's, Jesvi-iOS's (MIT), iOSPlus10's NegroniGL (MIT) and libdrm 2.4.133's (MIT) notices and sources. On the phone, Update the kernel (and Make iOS image) puts them into an iOS 16.5 set as `kernel.kc.gpuaddon` with their CDHashes in its `owner-trust.json` ([a56-gpu.md](a56-gpu.md) 6). About 37 MB unpacked |
 | `NOTICE`, `LICENSE` | licences; with a kernel, the APSL notice (`kernel/NOTICE.kernel`) |
@@ -219,7 +249,7 @@ cannot see is in [building.md](building.md) section 4.
   "min_oneos_fork": "0.4.74",
   "placeholder": false,
   "kernel": { "path": "kernel/xnu.macho", "build_id": "...", "sha256": "...", "xnu": "xnu-12377.121.6",
-              "profile": "ios-27.0.1-24A446", "record": "kernel/xnu.macho.build.json" },
+              "profile": "ios-27.2.1-24B156", "record": "kernel/xnu.macho.build.json" },
   "files": [ { "path": "bin/xnuhost", "size": 1234567, "sha256": "<64 hex>", "mode": "0755" } ]
 }
 ```
@@ -229,18 +259,21 @@ package was built from; `dirty` when `runtime/` or `kernel/` had uncommitted cha
 (`runtime/package/min-oneos-fork`: the lowest version of the fork that can run this package; the oneos agent
 raises it when the session ABI or the package layout changes), `placeholder` (true while `bin/xnuhost` is the
 placeholder), `kernel` (null without one), `metal` (`{"bundle": "lib/guest/NativeAdrenoMetal.bundle", "record":
-"lib/guest/NativeAdrenoMetal.build.json", "target": "iPhone18,2 24A446", "cdhashes": [...]}`, null without one) and `camera`
+"lib/guest/NativeAdrenoMetal.build.json", "target": "iPhone18,2 24B156", "cdhashes": [...]}`, null without one) and `camera`
 (`{"path": "lib/guest/camera", "cdhash": "..."}`, null without one): what the phone's `serve make-image` takes; and `metal_a56`
 (since 2026-11-25: `{"target": "iPhone10,3 20F66", "metal": {"bundle": "lib/guest/OneiOSRadeonMetal.bundle", "record": ...},
 "gl": {"bundle": "lib/guest/OneiOSRadeonGL.bundle", "record": ...}, "cdhashes": [...]}`, null without them): the Galaxy A56's
 GPU plug-ins, of which the phone makes an iOS 16.5 image's `kernel.kc.gpuaddon` ([a56-gpu.md](a56-gpu.md) 6). `files` lists every file except `runtime.json`.
 
-Two iOS builds in one package (2026-11-25, iOS 27.2.1 beside 27.0.1): `kernels` lists every kernel, the default's
-first, each the `kernel` object plus `build` (`[{"path": "kernel/xnu.macho", ..., "build": "24A446"}, {"path":
-"kernel/24B156/xnu.macho", ..., "record": "kernel/24B156/xnu.macho.build.json", "build": "24B156"}]`; `[]` without a
-kernel); `metals` and `cameras` list every plug-in target, the default's first (`lib/guest/24B156/NativeAdrenoMetal.bundle`,
-`lib/guest/24B156/camera`; each `cameras` entry with the `target` of its bundle). `kernel`, `metal` and `camera` stay the
-default's (24A446), so an app or tool before them reads the package as before. `oneios-tool build package` takes the others
+Two iOS builds in one package (supported since 2026-11-25): `kernels` lists every kernel, the default's
+first, each the `kernel` object plus `build`. In the current layout this is
+`[{"path": "kernel/xnu.macho", ..., "build": "24B156"}, {"path": "kernel/24A446/xnu.macho", ...,
+"record": "kernel/24A446/xnu.macho.build.json", "build": "24A446"}]` (`[]` without a kernel).
+`metals` and `cameras` list every plug-in target, the default's first; the secondary files are
+`lib/guest/24A446/NativeAdrenoMetal.bundle` and `lib/guest/24A446/camera`, each `cameras` entry
+with its bundle's `target`. `kernel`, `metal` and `camera` name the default (24B156); consumers must
+read these records instead of assuming the older 24A446-default layout. Selecting 20F66 preserves
+its 24A446 kernel and pairing files. `oneios-tool build package` takes the others
 from `KERNEL_MORE_DIRS` and `METAL_MORE_DIRS` (its header); `scripts/release/release.sh` passes them (below).
 
 ## Versions
@@ -318,7 +351,7 @@ The runtime job does not build or download the optional guest plug-ins.
 | a pull request, a push to `main` | `checks` always; `host-tests` + `runtime` when non-app/non-doc paths change; `apk` + `apk-macos` only when `app/` (or APK CI scripts) change; docs-only changes run `checks` only | nothing (the runtime package and APK are Actions artifacts) |
 | a tag `vN.N.N` or `vN.N.N-suffix` on `main` | all build jobs (skipped if `release.sh` already published that tag) | the runtime and the APK on the release of the tag |
 | a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version` and `both` / `runtime only` / `apk only`) | `checks` plus runtime (`host-tests` + `runtime`) and/or `apk` (+ `apk-macos`) as selected | the release `v<version>`, its tag made at the dispatched commit when missing |
-| a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
+| a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24B156`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
 
 - **plan**: decides whether the run releases, the version (`0.0.0-ci` when not), what it builds, and `refs_key` (the
   pinned `virglrenderer` + `XnuPrelink` commits for reference caching). For a pull request or a branch push, it
@@ -491,7 +524,7 @@ release's version.
 The kernel is not built in CI. A build machine builds it (`kernel/README.md`), and:
 
 1. `kernel/publish.sh` packs a kernel folder (`xnu.macho`, its build record `xnu.macho.build.json`, the series
-   report `series.txt`) as `<build id>.tar.zst` (`xnu-12377.121.6-ios-27.0.1-24A446-<12 hex>.tar.zst`) in
+   report `series.txt`) as `<build id>.tar.zst` (`xnu-12377.121.6-ios-27.2.1-24B156-<12 hex>.tar.zst` for the default profile) in
    `out/kernel/publish/`, prints its SHA-256 and the line for step 2, and with `--upload` uploads it to the release
    `kernel-<build id>` of this repository. It runs the runtime package's own check first (`oneios-tool package
    check`: a record of this builder, of these bytes, not prelinked, no kernelcache kext, no restricted source).
@@ -500,10 +533,9 @@ The kernel is not built in CI. A build machine builds it (`kernel/README.md`), a
    `out/kernel/current` (the VM kernel of `kernel/build-linux.sh`, which xnuhost does not run). Before 2026-11-21
    the script still called the deleted `runtime/package/pack.py`, so it could not pack anything.
 2. `kernel/release-kernel.txt` gets one line, `kernel-<build id> <sha256 of the archive>`, in a commit. Since 2026-11-25
-   each line after the first is another iOS build's kernel (iOS 27.2.1: `kernel-xnu-12377.121.6-ios-27.2.1-24B156-...`):
+   each line after the first is another iOS build's kernel (currently iOS 27.0.1: `kernel-xnu-12377.121.6-ios-27.0.1-24A446-...`):
    `scripts/release/release.sh` downloads and checks each and packs it as `kernel/<build>/` (`KERNEL_MORE_DIRS`), and
-   builds the Metal plug-in for every target of its `METAL_TARGETS` (`lib/guest/<build>/`). The CI workflow still takes
-   the first line only.
+   builds the Metal plug-in for every target of its `METAL_TARGETS` (`lib/guest/<build>/`). The CI runtime staging also reads every pinned kernel and requires matching guest files from its verified seed.
 3. The runtime job (of every build, not only a release) downloads that archive (from the release of that tag in the
    repository the workflow runs in; a fork whose CI keeps our `kernel/release-kernel.txt` and has no such release takes it
    from akshaynexus/OneiOS, where `kernel/publish.sh` uploads it: since 2026-11-25, ported from
@@ -525,8 +557,8 @@ record lists it in `restricted_sources`, says `"releasable": false`, and both `k
 scripts/bg.sh kernel-release env HOSTED_OUT=release ONEIOS_CRYPTO=original kernel/build-hosted.sh
 #   -> out/kernel/current-hosted-release/{xnu.macho, xnu.macho.build.json, series.txt}; the build fails when the
 #      record is not "releasable": true
-scripts/bg.sh prelink-release env KERNEL=out/kernel/current-hosted-release/xnu.macho OUT=out/kernel/24A446-release kernel/prelink/build.sh
-#   audit and stubs-check must pass; then a PC boot (docs/building.md section 5) with --kernel out/kernel/24A446-release/kernel.kc
+scripts/bg.sh prelink-release env KERNEL=out/kernel/current-hosted-release/xnu.macho OUT=out/kernel/24B156-release kernel/prelink/build.sh
+#   audit and stubs-check must pass; then stage out/kernel/24B156-release/kernel.kc for a phone boot (building.md section 6)
 kernel/publish.sh --hosted release          # pack and check; --upload only for the build to release
 ```
 
@@ -534,7 +566,7 @@ The hosted build record (`oneios-tool kernel build-record finish --kernel FILE -
 `kernel/build-hosted.sh` since 2026-11-21) is the record of the file the build leaves, after `kernel hosted-fixup`
 and (source only) the seal: its `sha256`, `bytes` and `macho` are that file's; `patches` are the board series and
 `kernel/patches/oneios-hosted/series` in order (plus `optional/original-corecrypto-only.patch` for original);
-`profile` is the OS profile (`ios-27.0.1-24A446`); `defconfig` `oneios_hosted_defconfig`; `hosted: true` and
+`profile` is the OS profile (`ios-27.2.1-24B156` by default); `defconfig` `oneios_hosted_defconfig`; `hosted: true` and
 `post_link` (`["hosted-fixup"]` for original, `["seal", "hosted-fixup", "seal"]` for source) are its own fields, and
 the post-link steps are part of the build id. Whether the source corecrypto is linked is counted, not assumed:
 `linked.XNU_SOURCE_CORECRYPTO14` gives how many of the archive's global symbols
@@ -855,7 +887,7 @@ Options:
 - `--metal-dir DIR` packs a Metal plug-in built before (`userland/metal/build.sh`'s output folder; `DIR/camera/` with
   `H9ISP.mediacapture` packs the capture plug-in too) instead of building one; `--metal-more-dir DIR` (with `--metal-dir`,
   repeatable) adds another iOS build's (`lib/guest/<build>/`); without `--metal-dir` the runtime lane builds every target
-  of `METAL_TARGETS` (iPhone18,2 24A446, then 24B156) itself; `--no-metal` makes a runtime without
+  of `METAL_TARGETS` (iPhone18,2 24B156, then 24A446) itself; `--no-metal` makes a runtime without
   them, and the notes say that an image made on the phone with it composites on the CPU. The Metal build needs the
   iOS cross toolchain and the guest's stubs ([building.md](building.md) section 9: `scripts/setup/ios-toolchain.sh`
   says "ok"); on the build laptop it took 7 minutes on 2026-11-24 with `out/metal` from an earlier build. A runtime

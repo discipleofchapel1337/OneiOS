@@ -67,7 +67,7 @@ pub const DEFAULT_PROCS: [&str; 8] = [
     "weatherservicesd",
 ];
 
-const DEFAULT_SET: &str = "out/image/24A446";
+const DEFAULT_SET: &str = "out/image/24B156";
 const DEFAULT_SAPD_DIR: &str = "out/sapd";
 const DEFAULT_SERVICE_MANAGER: &str = "out/userland/helpers/oneios-init";
 const SAPD_SERVICE_CONF: &[u8] = b"# sapd: the App Store / Weather action-signature service (docs/sapd.md)\n\

@@ -55,14 +55,14 @@ pub enum Command {
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// Make .tbd stubs of the guest's own iOS 27 libraries from the dyld shared cache: every image (4696 in
-    /// 24A446) or the NAMEs (install names or their last component); stubs that exist are kept
+    /// Make .tbd stubs of the guest's own iOS 27 libraries from the dyld shared cache: every image
+    /// or the NAMEs (install names or their last component); stubs that exist are kept
     Tbds {
         /// The cache's folder or its main file. Default out/ios27-cache; when it is not there, the cache's folder is
         /// copied there out of --image first (our APFS reader: no mount)
         #[arg(long, value_name = "DIR")]
         cache: Option<PathBuf>,
-        /// Default out/image/24A446/systemos.img
+        /// Default out/image/24B156/systemos.img
         #[arg(long, value_name = "IMG")]
         image: Option<PathBuf>,
         /// Default out/ios27-tbd
@@ -194,7 +194,7 @@ fn run(command: Command) -> anyhow::Result<i32> {
             &repo,
             &tbds::Options {
                 cache,
-                image: image.unwrap_or_else(|| repo.join("out/image/24A446/systemos.img")),
+                image: image.unwrap_or_else(|| repo.join("out/image/24B156/systemos.img")),
                 out: out.unwrap_or_else(|| repo.join("out/ios27-tbd")),
                 names,
             },

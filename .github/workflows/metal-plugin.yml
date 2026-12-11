@@ -3,7 +3,7 @@
 # stubs; the plug-in's shared-cache addresses come from userland/metal/hooks/<product>-<build>.json, which
 # is committed). This is reusable by the runtime workflow; it can also be run manually for a stageable artifact.
 #
-#   Actions -> metal-plugin -> Run workflow, target "iPhone18,2 24A446"
+#   Actions -> metal-plugin -> Run workflow, target "iPhone18,2 24B156"
 #
 # What it builds, and why the flags: docs/gpu.md section 7, userland/metal/build.sh. The bundle's
 # oneios-target must be the guest's (the image set's build id), or `oneios-tool image tweaks` will not
@@ -16,13 +16,13 @@ on:
         description: 'The guest to build for: "<product> <build>" (userland/metal/hooks/<product>-<build>.json)'
         required: false
         type: string
-        default: 'iPhone18,2 24A446'
+        default: 'iPhone18,2 24B156'
   workflow_dispatch:
     inputs:
       target:
         description: 'The guest to build for: "<product> <build>" (userland/metal/hooks/<product>-<build>.json)'
         required: true
-        default: 'iPhone18,2 24A446'
+        default: 'iPhone18,2 24B156'
 permissions:
   contents: read
 jobs:

@@ -91,9 +91,9 @@ pub enum Archive {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Family {
-    /// IOHIDDevice (IOHIDDevice-24A446-v54.json)
+    /// IOHIDDevice (IOHIDDevice-<build>-v54.json: 24B156's by default, 24A446's beside it)
     Hid,
-    /// IOEthernetController and IOEthernetInterface (IONetworking-24A446-v54.json)
+    /// IOEthernetController and IOEthernetInterface (IONetworking-<build>-v54.json)
     Net,
 }
 

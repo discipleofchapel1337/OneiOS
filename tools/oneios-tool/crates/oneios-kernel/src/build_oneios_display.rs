@@ -17,7 +17,8 @@
 //!
 //! This is Droid-VM's ipados27/scripts/build-droidvm-legacy-display.py for the iPhone18,2 kernelcache and xnuhost,
 //! without what that script builds beside the display (key store, HID, devices, the file mailbox, the launch policy).
-//! The class's layout comes from legacy-display-24A446-v54.json in the patch folder (port-legacy-display). As there:
+//! The class's layout comes from legacy-display-<build>-v54.json in the patch folder (port-legacy-display;
+//! 24B156's by default, 24A446's beside it). As there:
 //!
 //!   - OriginalLegacyFramebufferABI.h is generated: the original class with its 379 slots, each declared under a name
 //!     whose pointer-authentication discriminator is the slot's diversity, so that original callers authenticate the
@@ -121,7 +122,7 @@ pub fn discriminator(name: &str) -> u64 {
     SipHasher24::new_with_key(&key).hash(name.as_bytes()) % 0xffff + 1
 }
 
-/// The record (legacy-display-24A446-v54.json) with its slots as numbers: (the function's address, the diversity).
+/// The record (legacy-display-<build>-v54.json) with its slots as numbers: (the function's address, the diversity).
 pub struct Abi {
     pub value: Value,
     pub file: String,

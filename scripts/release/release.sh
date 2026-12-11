@@ -8,7 +8,7 @@
 # Four lanes run at the same time, each with its log in out/release-local/VERSION/logs/:
 #   runtime  the Metal plug-in, the capture plug-in, and the four compatibility dylibs built from HEAD (`oneios-tool build guest
 #            metal|camera|compat` with output in OUT/guest, its work in out/metal, about 7 minutes after the first),
-#            and again for each other iOS build of METAL_TARGETS (iPhone18,2 24B156: OUT/guest-24B156, the same capture
+#            and again for each other iOS build of METAL_TARGETS (iPhone18,2 24A446: OUT/guest-24A446, the same capture
 #            plug-in and compat shims; each plug-in build is taken from out/release-cache when its inputs are those of an earlier one:
 #            plugin_key, cached_build), then runtime/package.sh VERSION with them as lib/guest/ and lib/guest/<build>/ (METAL_DIR,
 #            CAMERA_DIR, REQUIRE_METAL=1, METAL_MORE_DIRS; METAL_BOOT_ADDON=1: each plug-in plus camera and the compatibility dylibs also as the boot addon kernel/gpuaddon,
@@ -71,7 +71,7 @@ die() { echo "release: $*" >&2; exit 1; }
 VERSION= PUBLISH=1 RUNTIME=1 APK=1 TESTS=1 KIT=1 METAL=build METAL_RT=rt METAL_FROM= METAL_MORE_FROM= METAL_AMD=build METAL_AMD_FROM=
 # The iOS builds the Metal plug-in is built for: the default first (lib/guest/), then each other (lib/guest/<build>/;
 # userland/metal/hooks/<device>-<build>.json).
-METAL_TARGETS=("iPhone18,2 24A446" "iPhone18,2 24B156")
+METAL_TARGETS=("iPhone18,2 24B156" "iPhone18,2 24A446")
 want_dir=0 want_amd=0
 for a in "$@"; do
   if [ "$want_dir" = 1 ]; then METAL=dir METAL_FROM=$a want_dir=0; continue; fi
@@ -242,16 +242,16 @@ a56_build() { # OUT
 lane_runtime() {
   local k=$ROOT/out/release-local/kernel
   KERNEL_DIR=$OUT/no-kernel
-  # kernel/release-kernel.txt: one "TAG SHA256" line per kernel; the first is the default (24A446's, kernel/), each
-  # line after it another iOS build's (iOS 27.2.1's 24B156: kernel/24B156/, runtime/package.sh KERNEL_MORE_DIRS)
+  # kernel/release-kernel.txt: one "TAG SHA256" line per kernel; the first is the default (24B156's, kernel/), each
+  # line after it another iOS build's (iOS 27.0.1's 24A446: kernel/24A446/, runtime/package.sh KERNEL_MORE_DIRS)
   local more_kernels=""
   if [ -n "${ONEIOS_RELEASE_KERNEL_24A446:-}${ONEIOS_RELEASE_KERNEL_24B156:-}" ]; then
     [ -n "${ONEIOS_RELEASE_KERNEL_24A446:-}" ] && [ -n "${ONEIOS_RELEASE_KERNEL_24B156:-}" ] ||
       { echo "release: set both local kernel directories"; return 1; }
-    KERNEL_DIR=$(cd "$ONEIOS_RELEASE_KERNEL_24A446" && pwd) || return 1
-    more_kernels=$(cd "$ONEIOS_RELEASE_KERNEL_24B156" && pwd) || return 1
+    KERNEL_DIR=$(cd "$ONEIOS_RELEASE_KERNEL_24B156" && pwd) || return 1
+    more_kernels=$(cd "$ONEIOS_RELEASE_KERNEL_24A446" && pwd) || return 1
     [[ $more_kernels != *[[:space:]]* && $KERNEL_DIR != "$more_kernels" ]] ||
-      { echo "release: expected two distinct local kernel directories; 24B156 path cannot contain whitespace"; return 1; }
+      { echo "release: expected two distinct local kernel directories; 24A446 path cannot contain whitespace"; return 1; }
     local dir
     for dir in "$KERNEL_DIR" "$more_kernels"; do
       [ -s "$dir/xnu.macho" ] && [ -s "$dir/xnu.macho.build.json" ] ||
@@ -279,7 +279,7 @@ lane_runtime() {
   test -f external/virglrenderer/src/drm/drm2kgsl/drm2kgsl_renderer.c \
     || { echo "no external/virglrenderer with drm2kgsl (scripts/setup/get-references.sh virglrenderer)"; return 1; }
   # The guest's plug-ins as lib/guest/ (the phone's Make iOS image seeds them): built from HEAD, or --metal-dir's.
-  # Every target of METAL_TARGETS after the first (the default, iPhone18,2 24A446) is another iOS build's plug-in,
+  # Every target of METAL_TARGETS after the first (the default, iPhone18,2 24B156) is another iOS build's plug-in,
   # lib/guest/<build>/ (runtime/package.sh METAL_MORE_DIRS), with the same capture plug-in (it has no build's addresses).
   local guest=() g=$OUT/guest more_metal="" target t
   # The tools the plug-ins' builds run, by tree (oneios-tool ios ... and its crates; not Cargo.lock: a crate added
@@ -294,9 +294,9 @@ lane_runtime() {
       . scripts/lib/oneios-tool.sh && oneios_tool "$ROOT"
       local rt_args=()
       [ "$METAL_RT" = rt ] || rt_args=(--no-metal-rt)
-      cached_build "metal-${METAL_RT:-default}-24A446" "$(plugin_key "${METAL_TARGETS[0]}" "$METAL_RT" "${metal_in[@]}")" "$g" \
-        "$ONEIOS_TOOL" build guest metal --build 24A446 --out "$g" "${rt_args[@]}"
-      cached_build camera "$(plugin_key camera userland/camera "${tools[@]}")" "$g/camera" "$ONEIOS_TOOL" build guest camera --build 24A446 --out "$g"
+      cached_build "metal-${METAL_RT:-default}-${METAL_TARGETS[0]#* }" "$(plugin_key "${METAL_TARGETS[0]}" "$METAL_RT" "${metal_in[@]}")" "$g" \
+        "$ONEIOS_TOOL" build guest metal --build "${METAL_TARGETS[0]#* }" --out "$g" "${rt_args[@]}"
+      cached_build camera "$(plugin_key camera userland/camera "${tools[@]}")" "$g/camera" "$ONEIOS_TOOL" build guest camera --build "${METAL_TARGETS[0]#* }" --out "$g"
       cached_build compat "$(plugin_key compat tools/sapd/compat tools/sapd/fairplay_serve.c tools/oneios-tool/crates/oneios-tool/src/build_sapd.rs "${tools[@]}")" "$g/compat" \
         "$ONEIOS_TOOL" build guest compat --out "$g/compat"
       "$ONEIOS_TOOL" ios addon "$g/NativeAdrenoMetal.gpuaddon" --metal "$g/NativeAdrenoMetal.bundle" --camera "$g/camera/H9ISP.mediacapture" --compat "$g/compat"

@@ -17,7 +17,7 @@
 #   linker   macOS: Xcode's ld. Linux: Apple's ld64-956.6 (cctools-port at the kernel's pin, kernel/pins.sh) built
 #            with Apple's libtapi, so that it reads .tbd stubs: the kernel's ld64 in out/toolchain is built without it.
 #   clang    macOS: Xcode's. Linux: the host's, 19 or newer (arm64e).
-#   stubs    out/ios27-tbd: what iOS 27.0.1 (24A446) exports, from the guest's own shared cache. Derived from
+#   stubs    out/ios27-tbd: what iOS 27.2.1 (24B156) exports, from the guest's own shared cache. Derived from
 #            Apple's binaries: never committed.
 #   signing  `oneios-tool ios sign` with the linker's sibling codesign_allocate (Xcode's on macOS, cctools' on
 #            Linux); its output is byte for byte Apple's `codesign --force --sign - --pagesize 4096`.
@@ -100,7 +100,7 @@ check() {
   if [ -f "$tbd/usr/lib/libSystem.B.tbd" ]; then
     note="iOS 27 stubs $(find "$tbd" -name '*.tbd' | wc -l | tr -d ' ')"
   else
-    missing+=("the iOS 27 stubs in $tbd (scripts/setup/ios-toolchain.sh --tbd, after the image set is built)")
+    missing+=("the iOS 27.2.1 (24B156) stubs in $tbd (scripts/setup/ios-toolchain.sh --tbd, after the image set is built)")
   fi
   if [ ${#missing[@]} -gt 0 ]; then
     local IFS=';'

@@ -46,7 +46,7 @@ for kdir in "${kernel_dirs[@]}"; do
     { echo "Kernel $kdir is not in $seed; refresh the guest seed before packaging" >&2; exit 1; }
 done
 mkdir -p "$work/guest"
-tar --zstd -tf "$work/$asset" | grep -E '^(lib/guest/.+|kernel/(24B156/)?gpuaddon(\.cdhashes)?)$' > "$work/guest-members"
+tar --zstd -tf "$work/$asset" | grep -E '^(lib/guest/.+|kernel/([0-9A-Za-z._-]+/)?gpuaddon(\.cdhashes)?)$' > "$work/guest-members"
 tar --zstd -xf "$work/$asset" -C "$work/guest" --no-recursion --verbatim-files-from -T "$work/guest-members"
 # Keep exact upstream build records/addons and attribute the original plugin sources.
 printf '\nBinaries above are carried forward from OneiOS %s, source commit %s.\n' "$seed" "$seed_commit" >> "$work/guest/lib/guest/NOTICE"

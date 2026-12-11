@@ -1617,10 +1617,17 @@ fn stage_kernel_profiles(stage: &str) -> Vec<String> {
     out
 }
 
-/// The `runtime.json` "kernels" entry of `build` (iOS 27.2.1's 24B156: `kernel/24B156/xnu.macho`), when the
-/// runtime has one and it is not the "kernel" itself (24A446's, which the A56's 20F66 set uses too).
+/// The iOS 16.5 profiles reuse the 24A446 hosted kernel and pairing records, regardless of package order.
+fn kernel_build(build: Option<&str>) -> Option<&str> {
+    match build {
+        Some("20F66") => Some("24A446"),
+        other => other,
+    }
+}
+
+/// The `runtime.json` "kernels" entry of `build`, unless it is the default "kernel" itself.
 fn kernels_entry(v: &serde_json::Value, build: Option<&str>) -> Option<serde_json::Value> {
-    let build = build?;
+    let build = kernel_build(build)?;
     let default = v["kernel"]["profile"].as_str().and_then(|p| p.rsplit('-').next());
     if default == Some(build) {
         return None;
@@ -1645,14 +1652,27 @@ fn stage_kernel(stage: &str, build: Option<&str>) -> Result<String, Fail> {
     }
 }
 
+/// The build of the runtime's default kernel (`runtime.json` "kernel" `profile`, `ios-27.2.1-24B156` ->
+/// `24B156`), which is also the build its pairing files are under when the request names no other: since
+/// v0.1.73 that is 24B156's, where it was 24A446's. `24A446` only for a record without a profile (a runtime
+/// older than the dual-kernel layout, whose default was 27.0.1's).
+fn default_kb_build(v: &Option<serde_json::Value>) -> String {
+    v.as_ref()
+        .and_then(|v| v["kernel"]["profile"].as_str())
+        .and_then(|p| p.rsplit('-').next())
+        .unwrap_or("24A446")
+        .to_string()
+}
+
 /// The pairing files for that kernel: first the staged runtime's own `lib/kb/<build>` (recorded in `runtime.json`
-/// `"kbs"` or present under `runtime/lib/kb/<build>/`, default `24A446`), falling back to legacy `<stage>/kb-<build>`
-/// or `<stage>/kb` for older runtimes that do not bundle `lib/kb/`.
+/// `"kbs"` or present under `runtime/lib/kb/<build>/`, the default kernel's build), falling back to legacy
+/// `<stage>/kb-<build>` or `<stage>/kb` for older runtimes that do not bundle `lib/kb/`.
 fn stage_kb(stage: &str, build: Option<&str>) -> String {
     let v = runtime_json(stage).ok();
     let other_build =
         v.as_ref().and_then(|v| kernels_entry(v, build)).and_then(|k| k["build"].as_str().map(str::to_string));
-    let kb_build = other_build.as_deref().unwrap_or("24A446");
+    let owned = other_build.clone().unwrap_or_else(|| default_kb_build(&v));
+    let kb_build = owned.as_str();
     if let Some(rel) = v
         .as_ref()
         .and_then(|v| v["kbs"][kb_build]["path"].as_str())
@@ -1872,6 +1892,36 @@ fn make_image(rq: &Rq) -> Result<Done, Fail> {
 #[cfg(test)]
 mod stage_profile_tests {
     use super::*;
+
+    #[test]
+    fn stage_kernel_and_pairings_follow_package_default_and_ios16_compatibility() {
+        let dir = std::env::temp_dir().join(format!("oneios-serve-kernel-order-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("runtime")).unwrap();
+        std::fs::create_dir_all(dir.join("runtime/lib/kb/24A446")).unwrap();
+        std::fs::create_dir_all(dir.join("runtime/lib/kb/24B156")).unwrap();
+        let stage = dir.to_str().unwrap();
+        for (default, other) in [("24B156", "24A446"), ("24A446", "24B156")] {
+            let manifest = serde_json::json!({
+                "kernel": {"profile": format!("ios-test-{default}"), "path": "kernel/xnu.macho"},
+                "kernels": [{"build": other, "path": format!("kernel/{other}/xnu.macho")}],
+                "kbs": {
+                    "24A446": {"path": "lib/kb/24A446"},
+                    "24B156": {"path": "lib/kb/24B156"}
+                }
+            });
+            std::fs::write(dir.join("runtime/runtime.json"), manifest.to_string()).unwrap();
+            assert_eq!(stage_kb(stage, None), format!("{stage}/runtime/lib/kb/{default}"));
+            for build in ["24A446", "24B156", "20F66"] {
+                let want = kernel_build(Some(build)).unwrap();
+                let path =
+                    if want == default { "kernel/xnu.macho".to_owned() } else { format!("kernel/{want}/xnu.macho") };
+                assert_eq!(stage_kernel(stage, Some(build)).unwrap(), format!("{stage}/runtime/{path}"));
+                assert_eq!(stage_kb(stage, Some(build)), format!("{stage}/runtime/lib/kb/{want}"));
+            }
+        }
+        assert_eq!(default_kb_build(&None), "24A446");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn stage_profile_prefers_24b156_on_multi_kernel_runtime() {

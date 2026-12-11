@@ -18,7 +18,8 @@
 //! The classes are compiled against Apple's IONetworkingFamily-188 headers (APSL 2.0,
 //! github.com/apple-oss-distributions/IONetworkingFamily at bb910e2, fetched once into out/sources/IONetworkingFamily)
 //! with __PRIVATE_SPI__. Before anything is built, a probe subclass of each parent is compiled and its vtable compared
-//! with IONetworking-24A446-v54.json (`oneios-tool kernel layout net`: what the kernelcache says): the number of slots,
+//! with IONetworking-<build>-v54.json (24B156's by default, 24A446's beside it; `oneios-tool kernel layout net`:
+//! what the kernelcache says): the number of slots,
 //! every slot's pointer-authentication discriminator, and whether the slot's function is the family's or the kernel's.
 //! On 2026-11-12: 250 of 250 and 221 of 221 slots, and IONetworkMedium's 23, the same. Each original function is
 //! reached through `bti c; b <name>.original`, an absolute symbol at the function's address as linked in kernel.kc that

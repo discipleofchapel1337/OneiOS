@@ -20,9 +20,9 @@
 //!   DroidVMSensorProcessor.cpp, DroidVMMotion.c   UniXNU-droidvm's: the SPU command channel, kern.droidvm_motion
 //!   bindings                 generated: one stub per original IOHIDDevice function the objects name
 //!
-//! The layout of the original class is OriginalHidDeviceABI.h (the patch folder); IOHIDDevice-24A446-v54.json is what
-//! the kernelcache says about it (`oneios-tool kernel layout hid`). Before anything is built the header is checked
-//! against the record:
+//! The layout of the original class is OriginalHidDeviceABI.h (the patch folder); IOHIDDevice-<build>-v54.json
+//! (24B156's by default, 24A446's beside it) is what the kernelcache says about it
+//! (`oneios-tool kernel layout hid`). Before anything is built the header is checked against the record:
 //!
 //!   1. a class that overrides only newReportDescriptor is compiled against the header;
 //!   2. its vtable must have exactly the record's number of slots, every entry signed with the record's

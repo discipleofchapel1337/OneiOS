@@ -21,14 +21,29 @@ jq -e --arg v "$version" --arg commit "$commit" '
   and (([.cameras[].target] | sort) == ["iPhone18,2 24A446", "iPhone18,2 24B156"])
   and .metal_a56.target == "iPhone10,3 20F66"
 ' "$dir/runtime.json" >/dev/null || { echo "release manifest is incomplete or has wrong provenance" >&2; exit 1; }
-for f in kernel/{,24B156/}{xnu.macho,xnu.macho.build.json,gpuaddon,gpuaddon.cdhashes} \
-  lib/guest/{,24B156/}{NativeAdrenoMetal.bundle/NativeAdrenoMetal,NativeAdrenoMetal.build.json,camera/H9ISP.mediacapture} \
-  lib/guest/{NOTICE,OneiOSRadeonMetal.bundle/OneiOSRadeonMetal,OneiOSRadeonGL.bundle/OneiOSRadeonGL}; do
+# The default build's files sit at the archive's root (kernel/, lib/guest/); the other build's under kernel/<build>/
+# and lib/guest/<build>/. Which build is the default is the package's to say (kernel/release-kernel.txt's first line,
+# runtime.json "kernel"'s profile): since v0.1.73 that is 24B156's and the subfolder is 24A446's, so the subfolder is
+# read off the manifest here rather than named.
+default_build=$(jq -r '.kernel.profile | split("-")[-1]' "$dir/runtime.json")
+other_build=$(jq -r --arg d "$default_build" '[.kernels[].build] | map(select(. != $d)) | if length == 1 then .[0] else empty end' \
+  "$dir/runtime.json")
+[[ -n "$other_build" ]] || { echo "runtime.json names no single non-default kernel build" >&2; exit 1; }
+files=(kernel/xnu.macho kernel/xnu.macho.build.json kernel/gpuaddon kernel/gpuaddon.cdhashes
+  "kernel/$other_build/xnu.macho" "kernel/$other_build/xnu.macho.build.json"
+  "kernel/$other_build/gpuaddon" "kernel/$other_build/gpuaddon.cdhashes"
+  lib/guest/NativeAdrenoMetal.bundle/NativeAdrenoMetal lib/guest/NativeAdrenoMetal.build.json
+  lib/guest/camera/H9ISP.mediacapture
+  "lib/guest/$other_build/NativeAdrenoMetal.bundle/NativeAdrenoMetal"
+  "lib/guest/$other_build/NativeAdrenoMetal.build.json" "lib/guest/$other_build/camera/H9ISP.mediacapture"
+  lib/guest/NOTICE lib/guest/OneiOSRadeonMetal.bundle/OneiOSRadeonMetal lib/guest/OneiOSRadeonGL.bundle/OneiOSRadeonGL)
+for f in "${files[@]}"; do
   grep -Fxq "$f" "$dir/list" || { echo "release is missing $f" >&2; exit 1; }
   jq -e --arg f "$f" 'any(.files[]; .path == $f and .size > 0)' "$dir/runtime.json" >/dev/null ||
     { echo "$f missing or empty in manifest" >&2; exit 1; }
 done
-tar --zstd -xf "$archive" -C "$dir" -- kernel/{,24B156/}{xnu.macho.build.json,gpuaddon,gpuaddon.cdhashes}
+tar --zstd -xf "$archive" -C "$dir" -- kernel/xnu.macho.build.json kernel/gpuaddon kernel/gpuaddon.cdhashes \
+  "kernel/$other_build/xnu.macho.build.json" "kernel/$other_build/gpuaddon" "kernel/$other_build/gpuaddon.cdhashes"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 . "$root/scripts/lib/oneios-tool.sh"
 oneios_tool "$root"

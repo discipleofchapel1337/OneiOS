@@ -705,10 +705,33 @@ fn speaker_case(p: &mut Player, run: &Run, ppm: f64) {
     eprintln!("-- the guest's clock {ppm:+.0} ppm against the server's");
     fake.reset_late();
     run.header(AU_START, true, 2, 48000);
-    p.play(run, 3.0, ppm); // the start: the start threshold's excess comes down
-    let s0 = run.stats();
+    // The start threshold's excess comes down before measuring drift.
+    p.play(run, 3.0, ppm);
+    // That excess sheds at one frame per 5 ms chunk (three while the level sits 10 ms over the target), so an s0 taken
+    // while it is still coming down counts its drain as drift's slips and the net comes out the wrong way (seen
+    // 2026-12-11 after #226 kept the DAC at its nominal rate). Continue playback in 0.25 s blocks until the slip counts
+    // hold still for a second, at most 4 s more; steady drift simply takes the cap.
+    let mut periods = 600u32; // 3 s of 240-frame periods
+    let mut s0 = run.stats();
+    let mut still = 0u32;
+    for _ in 0..16 {
+        p.play(run, 0.25, ppm);
+        periods += 50;
+        let now = run.stats();
+        if now.slips_up == s0.slips_up && now.slips_down == s0.slips_down {
+            still += 1;
+        } else {
+            still = 0;
+        }
+        s0 = now;
+        if still >= 4 {
+            break; // a second without a slip
+        }
+    }
     p.play(run, 6.0, ppm);
-    run.wait_in(9 * 48000);
+    periods += 1200;
+    let total = u64::from(periods) * 240;
+    run.wait_in(total);
     let (s, fill, aim) = {
         let r = run.helper.ring();
         (r.stats, r.count, r.target)
@@ -722,7 +745,7 @@ fn speaker_case(p: &mut Player, run: &Run, ppm: f64) {
     if on_time {
         assert_eq!(s.overflows, 0);
     }
-    assert_eq!(s.r#in, 9 * 48000);
+    assert_eq!(s.r#in, total);
     assert!(dac.st().nonzero > 2 * 8 * 48000); // the tone reached the server
                                                // Drift, over the last 6 s: 2000 ppm is 576 frames there, of which the level's dead band (+-5 ms, 480 frames) may
                                                // take all but 96. So: the net slips go the right way by at least 48 frames, and at 0 ppm stay under half of 576,

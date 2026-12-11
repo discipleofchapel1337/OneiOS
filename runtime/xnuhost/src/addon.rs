@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The boot addon a runtime package carries: `kernel/gpuaddon` (the default iOS build's, 24A446) and
-//! `kernel/<build>/gpuaddon` (another build's, 24B156), the `NGPUADD2` sidecar `oneios-tool ios addon` writes (the Metal
+//! The boot addon a runtime package carries: `kernel/gpuaddon` (the default iOS build's, 24B156) and
+//! `kernel/<build>/gpuaddon` (another build's, 24A446), the `NGPUADD2` sidecar `oneios-tool ios addon` writes (the Metal
 //! plug-in under `addons/`, the capture plug-in under `camera/`), each with the CDHashes its `.cdhashes` list names. The
 //! kernel writes its files into the Data store and mounts them over the sealed system's folders before launchd starts
 //! (hosted 0031, 0056, 0090).
@@ -344,35 +344,35 @@ mod tests {
     #[test]
     fn the_runtime_addon_is_for_the_image_sets_build() {
         let rt = dir("build");
-        let default = plugin(b"iPhone18,2 24A446\n");
+        let default = plugin(b"iPhone18,2 24B156\n");
         fs::write(rt.join("kernel/gpuaddon"), &default).unwrap();
         fs::write(rt.join("kernel/gpuaddon.cdhashes"), LIST).unwrap();
         let root = rt.to_str().unwrap();
         // The default build's image, and no image set at all: the default's addon.
-        assert_eq!(runtime_addon(root, Some("24A446")).expect("24A446").blob, default);
+        assert_eq!(runtime_addon(root, Some("24B156")).expect("24B156").blob, default);
         assert_eq!(runtime_addon(root, None).expect("no image set").blob, default);
-        // Another build's image (iOS 27.2.1, the A56's iOS 16.5) and no addon of its own: none, the image's plug-in stays.
-        assert!(runtime_addon(root, Some("24B156")).is_none());
+        // Another build's image (iOS 27.0.1, the A56's iOS 16.5) and no addon of its own: none, the image's plug-in stays.
+        assert!(runtime_addon(root, Some("24A446")).is_none());
         assert!(runtime_addon(root, Some("20F66")).is_none());
-        // With kernel/24B156/gpuaddon: that one, for that build only.
-        let other = plugin(b"iPhone18,2 24B156\n");
-        fs::create_dir_all(rt.join("kernel/24B156")).unwrap();
-        fs::write(rt.join("kernel/24B156/gpuaddon"), &other).unwrap();
-        fs::write(rt.join("kernel/24B156/gpuaddon.cdhashes"), LIST).unwrap();
-        assert_eq!(runtime_addon(root, Some("24B156")).expect("24B156").blob, other);
-        assert_eq!(runtime_addon(root, Some("24A446")).expect("24A446").blob, default);
+        // With kernel/24A446/gpuaddon: that one, for that build only.
+        let other = plugin(b"iPhone18,2 24A446\n");
+        fs::create_dir_all(rt.join("kernel/24A446")).unwrap();
+        fs::write(rt.join("kernel/24A446/gpuaddon"), &other).unwrap();
+        fs::write(rt.join("kernel/24A446/gpuaddon.cdhashes"), LIST).unwrap();
+        assert_eq!(runtime_addon(root, Some("24A446")).expect("24A446").blob, other);
+        assert_eq!(runtime_addon(root, Some("24B156")).expect("24B156").blob, default);
         // A build's folder holding another build's plug-in (a packaging mistake): refused, not the default's either.
-        fs::write(rt.join("kernel/24B156/gpuaddon"), &default).unwrap();
-        assert!(runtime_addon(root, Some("24B156")).is_none());
+        fs::write(rt.join("kernel/24A446/gpuaddon"), &default).unwrap();
+        assert!(runtime_addon(root, Some("24A446")).is_none());
         // A build name that is not one (a path) is not looked up as a folder.
-        assert_eq!(runtime_addon(root, Some("../24B156")).map(|a| a.blob), Some(default.clone()));
+        assert_eq!(runtime_addon(root, Some("../24A446")).map(|a| a.blob), Some(default.clone()));
         // A sidecar whose files are cut: refused.
         let mut cut = default.clone();
         cut.truncate(60);
         let total = cut.len() as u64;
         cut[16..24].copy_from_slice(&total.to_le_bytes());
         fs::write(rt.join("kernel/gpuaddon"), &cut).unwrap();
-        assert!(runtime_addon(root, Some("24A446")).is_none());
+        assert!(runtime_addon(root, Some("24B156")).is_none());
         let _ = fs::remove_dir_all(rt);
     }
 

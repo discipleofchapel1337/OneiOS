@@ -1,8 +1,10 @@
 # iOS 27.2.1 (24B156) beside 27.0.1 (24A446)
 
-The owner's goal (2026-11-25): iOS 27.2.1 (24B156, iPhone18,2, the only build Apple signs since 2026-11-09) as a
-build the user can select on the S24 Ultra and every phone the app offers iOS 27 on (not the A56), with 27.0.1
-(24A446) the default and first choice until a phone boot of 27.2.1 passes. One runtime release serves both.
+The owner's goal (2026-11-25): iOS 27.2.1 (24B156, iPhone18,2, the only build Apple signs since 2026-11-09) as the
+default build on the S24 Ultra and every phone the app offers iOS 27 on (not the A56), with 27.0.1
+(24A446) remaining as the other shipped build. One runtime release serves both. The 27.2.1 phone boot
+has since passed (README: 27.2.1 to Home Screen), and since v0.1.73 the release layout, the Metal
+plug-in targets and the toolchain stubs all default to 24B156.
 
 ## State at the hand-off of 2026-11-25
 

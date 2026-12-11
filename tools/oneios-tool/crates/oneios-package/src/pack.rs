@@ -25,8 +25,8 @@
 //! signed ad hoc for iOS with an identifier that is not com.apple.* (Apple's own code is never ad hoc signed), and a
 //! file of NAME.bundle must have the CDHash that NAME.build.json beside the bundle lists for it. The Metal bundle
 //! (lib/guest/NativeAdrenoMetal.bundle) goes whole, with its oneios-target and a record of the same target; the
-//! capture plug-in (lib/guest/camera/H9ISP.mediacapture) only with it. Another iOS build of the device (24B156 beside the
-//! default 24A446) has the same three in lib/guest/<build>/ (runtime/package.sh's METAL_MORE_DIRS), the folder named after
+//! capture plug-in (lib/guest/camera/H9ISP.mediacapture) only with it. Another iOS build of the device (24A446 beside the
+//! default 24B156) has the same three in lib/guest/<build>/ (runtime/package.sh's METAL_MORE_DIRS), the folder named after
 //! its bundle's build, and only beside the default's.
 //!
 //! Every rule of the script is here in the script's order, with its message (`package: refused: ...`, status 3).
@@ -478,7 +478,7 @@ fn more_guest_folders(stage: &Path) -> Result<Vec<String>> {
 
 /// runtime.json's guest plug-ins: "metal" and "camera" are the default target's (lib/guest/, what a reader of before
 /// 2026-11-25 takes; Null without them); "metals" and "cameras" list every target's, the default's first, then each
-/// `lib/guest/<build>/` (another iOS build of the same device: 24B156 beside 24A446), each camera entry with the target
+/// `lib/guest/<build>/` (another iOS build of the same device: 24A446 beside the 24B156 default), each camera entry with the target
 /// of the Metal bundle beside it. A folder must be named after its bundle's build, no two bundles may have one target,
 /// and another target's folder needs the default's bundle (an older reader sees that one only).
 fn guest_entries(
@@ -626,7 +626,7 @@ fn kb_entries(stage: &Path) -> Result<Value> {
 /// and "camera" (lib/guest/; null without them).
 struct Checked {
     kernel: Option<Value>,
-    /// Another iOS build's kernels (kernel/<build>/xnu.macho: iOS 27.2.1's 24B156 beside 24A446's), their records.
+    /// Another iOS build's kernels (kernel/<build>/xnu.macho: iOS 27.0.1's 24A446 beside the 24B156 default), their records.
     kernels: Vec<Value>,
     /// runtime.json "kbs": prelink pairing folders packed under `lib/kb/<build>/` (empty dict when absent)
     kbs: Value,

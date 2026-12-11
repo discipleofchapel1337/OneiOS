@@ -1794,7 +1794,7 @@ fn blob_tile_hashes_distinguish_solid_colours() {
     let mut hashes = Vec::new();
     for colour in [[0x00u8, 0x00, 0x00, 0xff], [0x11, 0x22, 0x33, 0xff], [0xff, 0xff, 0xff, 0xff]] {
         let mut frame = vec![0u8; bytes];
-        for pixel in frame.chunks_exact_mut(4) {
+        for pixel in frame.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&colour);
         }
         ram.write(0, &frame);

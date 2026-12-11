@@ -1,6 +1,7 @@
 //! `oneios-tool kernel layout net` (was kernel/patches/oneios-hosted/net/layout.py): the record of the original
-//! IOEthernetController and IOEthernetInterface in the iPhone18,2 24A446 kernelcache, for the bindings of
-//! build_oneios_net (the Wi-Fi controller and interface subclass them). What is read and from where: layout.rs.
+//! IOEthernetController and IOEthernetInterface in the iPhone18,2 24B156 kernelcache by default (24A446's beside
+//! it), for the bindings of build_oneios_net (the Wi-Fi controller and interface subclass them). What is read and
+//! from where: layout.rs.
 // SPDX-License-Identifier: MIT
 
 use crate::gen::{self, fail};
@@ -14,9 +15,9 @@ const BUNDLE: &str = "com.apple.iokit.IONetworkingFamily";
 pub fn main(args: Args) -> Result<()> {
     let root = layout::repo(&args.repo);
     let kernelcache =
-        args.kernelcache.clone().unwrap_or_else(|| root.join("out/kernel-inputs/24A446/kernelcache.macho"));
+        args.kernelcache.clone().unwrap_or_else(|| root.join("out/kernel-inputs/24B156/kernelcache.macho"));
     let out =
-        args.out.clone().unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/net/IONetworking-24A446-v54.json"));
+        args.out.clone().unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/net/IONetworking-24B156-v54.json"));
     let record =
         layout::class_record(&root, &args, &kernelcache, &out, &CLASSES.map(|class| format!("{class}@{BUNDLE}")))?;
     let raw = gen::read_bytes(&kernelcache)?;

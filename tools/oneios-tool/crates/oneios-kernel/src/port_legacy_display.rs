@@ -1,11 +1,12 @@
 //! `oneios-tool kernel port-legacy-display` (was kernel/patches/oneios-hosted/display/port-legacy-display.py).
 //!
 //! Carry Droid-VM's reviewed layout of the original IOMobileFramebufferLegacy (iPad17,3, 24A446) over to the
-//! iPhone18,2 kernelcache of the same build, and check every carried number against this kernelcache's bytes.
+//! iPhone18,2 kernelcache of the default build (24B156's; 24A446's with explicit paths), and check every carried
+//! number against this kernelcache's bytes.
 //!
-//!   oneios-tool kernel port-legacy-display [--kernelcache out/kernel-inputs/24A446/kernelcache.macho]
+//!   oneios-tool kernel port-legacy-display [--kernelcache out/kernel-inputs/24B156/kernelcache.macho]
 //!       [--fixture external/UniXNU-droidvm/ipados27/scripts/legacy-display-24A446.json]
-//!       [--classes kernel/prelink/classes-24A446-v54.json] [--out legacy-display-24A446-v54.json] [--repo CHECKOUT]
+//!       [--classes kernel/prelink/classes-24B156-v54.json] [--out legacy-display-24B156-v54.json] [--repo CHECKOUT]
 //!
 //! Droid-VM's fixture (legacy-display-24A446.json) records, for the iPad kernelcache: the class's 379 vtable slots with
 //! the pointer-authentication diversity of each, the names under which the owned subclass declares them (a name whose
@@ -66,7 +67,7 @@ pub struct Args {
     /// Droid-VM's reviewed iPad fixture (default: external/UniXNU-droidvm/ipados27/scripts/legacy-display-24A446.json)
     #[arg(long)]
     fixture: Option<PathBuf>,
-    /// classes.py's record of this kernelcache (default: kernel/prelink/classes-24A446-v54.json)
+    /// classes.py's record of this kernelcache (default: kernel/prelink/classes-24B156-v54.json)
     #[arg(long)]
     classes: Option<PathBuf>,
     #[arg(long)]
@@ -115,13 +116,13 @@ fn find(code: &[u8], pattern: &[u8], from: usize) -> Option<usize> {
 
 pub fn main(args: Args) -> Result<()> {
     let root = layout::repo(&args.repo);
-    let kernelcache = args.kernelcache.unwrap_or_else(|| root.join("out/kernel-inputs/24A446/kernelcache.macho"));
+    let kernelcache = args.kernelcache.unwrap_or_else(|| root.join("out/kernel-inputs/24B156/kernelcache.macho"));
     let fixture = args
         .fixture
         .unwrap_or_else(|| root.join("external/UniXNU-droidvm/ipados27/scripts/legacy-display-24A446.json"));
-    let classes = args.classes.unwrap_or_else(|| root.join("kernel/prelink/classes-24A446-v54.json"));
+    let classes = args.classes.unwrap_or_else(|| root.join("kernel/prelink/classes-24B156-v54.json"));
     let out_path =
-        args.out.unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/display/legacy-display-24A446-v54.json"));
+        args.out.unwrap_or_else(|| root.join("kernel/patches/oneios-hosted/display/legacy-display-24B156-v54.json"));
     let raw = gen::read_bytes(&kernelcache)?;
     let digest = oneios_common::hex(&Sha256::digest(&raw));
     let record = gen::read_json(&classes)?;
@@ -339,7 +340,7 @@ pub fn main(args: Args) -> Result<()> {
     let (slot_count, check_count, caller_count) =
         (here.len().min(there.len()), checks.len(), callers.as_dict().map_or(0, <[_]>::len));
     let mut out = Value::dict();
-    out.set("about", "The original IOMobileFramebufferLegacy of the iPhone18,2 24A446 kernelcache for the owned display backend \
+    out.set("about", "The original IOMobileFramebufferLegacy of the iPhone18,2 kernelcache for the owned display backend \
                       (NativeMobileDisplay): Droid-VM's reviewed iPad fixture carried over and checked by port-legacy-display.py. \
                       Addresses are original kernelcache VAs; build-oneios-display.py adds the collection slide.");
     out.set("kernelcache_sha256", digest);

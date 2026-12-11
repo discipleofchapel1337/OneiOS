@@ -14,10 +14,10 @@ Nothing of the set is in git or in a release: it is Apple's software. A release 
 owner fetches from Apple and builds.
 
 ```sh
-oneios-tool build fetch --list 'profiles/ios-27.0.1-iPhone18,2.toml'      # compare the profile with Apple's file, about 1 MiB
-scripts/bg.sh fetch oneios-tool build fetch 'profiles/ios-27.0.1-iPhone18,2.toml'    # 10.6 GiB -> inputs/24A446/
-scripts/bg.sh image oneios-tool build image 'profiles/ios-27.0.1-iPhone18,2.toml' --repo . --no-fetch --pack --kernel-kc out/kernel/24A446/kernel.kc  # -> out/image/24A446/ and the .tar.zst (hosted xnuhost default)
-oneios-tool image verify out/image/OneiOS_iOS27.0.1_24A446_iPhone18-2.tar.zst
+oneios-tool build fetch --list 'profiles/ios-27.2.1-iPhone18,2.toml'      # compare the profile with Apple's file, about 1 MiB
+scripts/bg.sh fetch oneios-tool build fetch 'profiles/ios-27.2.1-iPhone18,2.toml'    # 10.91 GiB -> inputs/24B156/
+scripts/bg.sh image oneios-tool build image 'profiles/ios-27.2.1-iPhone18,2.toml' --repo . --no-fetch --pack --kernel-kc out/kernel/24B156/kernel.kc  # -> out/image/24B156/ and the .tar.zst (hosted xnuhost default; 24A446's profile and paths for the other build)
+oneios-tool image verify out/image/OneiOS_iOS27.2.1_24B156_iPhone18-2.tar.zst
 ```
 
 For unlocked Android devices using the opt-in native-EL1 VM + Project Treble path (`/dev/kvm` primary, `/dev/gunyah`
@@ -151,8 +151,8 @@ Pins read on 2026-11-20 from the ZIP directory and BuildManifest (`image check-i
 2026-11-25); the SystemOS image's `sha256` and `plain_sha256` from a fetch and `aea-decrypt` on the build laptop
 (2026-11-25, 3 min); the OS image's are not pinned yet (not fetched: it needs about 20 GiB of room at once, the
 encrypted file beside the plain image). The decoded kernelcache is 78,512,128 bytes, SHA-256 `f6f31ac4...e9a5939`,
-`xnu-13432.42.3~28` (24A446's is `xnu-13432.2.10~2`: the same XNU branch). 24A446 stays the default profile until a
-phone boot of 24B156 passes.
+`xnu-13432.42.3~28` (24A446's is `xnu-13432.2.10~2`: the same XNU branch). Since v0.1.73 24B156 is the
+default profile; 24A446 remains as the other shipped build.
 
 | Role | Member | Bytes |
 | --- | --- | --- |

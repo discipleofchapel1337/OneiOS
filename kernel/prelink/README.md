@@ -1,19 +1,20 @@
 # kernel/prelink: `kernel.kc`
 
 Owner: fable-prelink. The hosted XNU (`kernel/build-hosted.sh`) prelinked with the kexts of the iPhone18,2
-iOS 27.0.1 (24A446) kernelcache, as one `MH_FILESET` that xnuhost loads.
+iOS 27.2.1 (24B156) kernelcache by default (24A446's beside it), as one `MH_FILESET` that xnuhost loads.
 
 ```sh
 scripts/bg.sh prelink env REFERENCE=out/kernel/current-hosted/reference.macho kernel/prelink/build.sh
+# BUILD=24A446 for iOS 27.0.1's collection.
 ```
 
 | Input | From |
 |---|---|
 | `out/kernel/current-hosted/xnu.macho` (`KERNEL=FILE` for another) | `kernel/build-hosted.sh` |
-| `out/kernel-inputs/24A446/kernelcache.macho` | `scripts/image/kernel-inputs.sh` (the profile pins its SHA-256) |
+| `out/kernel-inputs/24B156/kernelcache.macho` | `scripts/image/kernel-inputs.sh` (the profile pins its SHA-256) |
 | `REFERENCE=FILE`, optional but worth 4,800 more paired functions (on the Mac: 299 fewer originals on the stub) | `XNU_FILESET_REFERENCE=1 HOSTED_OUT=<you> kernel/build-hosted.sh`: the same source as a RELEASE kernel with LTO and symbols, copied to `out/kernel/current-hosted*/reference.macho` (the tree's `build/xnu/fileset-reference/` has the original). Never booted; it need not be rebuilt for each kernel |
 
-| Output (`out/kernel/24A446/`) | |
+| Output (`out/kernel/24B156/`, `out/kernel/24A446/` for `BUILD=24A446`) | |
 |---|---|
 | `kernel.kc` | the collection, 93 MB. Made from Apple's kexts: **never committed, never released** |
 | `kernel.kc.build.json` | the record: inputs and hashes, roots, each kext left out with its reason, the fileset entries, the rewrites, the AMFI pins, counts |

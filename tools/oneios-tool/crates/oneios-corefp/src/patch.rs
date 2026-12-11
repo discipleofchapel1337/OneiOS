@@ -17,12 +17,12 @@
 //! ```sh
 //! oneios-tool image fairplay-patch [SET|--set SET] [--libs DIR|APK] [--kernel PATH]
 //!                [--kernel-out DIR] [--seed-tree DATA] [--overlay O]
-//!   SET          the image set folder to patch (default out/image/24A446)
+//!   SET          the image set folder to patch (default out/image/24B156)
 //!   --libs SRC   local materials: an extracted dir holding lib/arm64-v8a/libCoreFP.so,
 //!                or an APK/XAPK to unpack first (default: inputs/corefp, then out/corefp)
 //!   --kernel P   the fairplay kernel (kernel.kc, built by kernel/build-hosted.sh with the fairplay
 //!                archive) and its sibling P.hashes: verified, copied to --kernel-out (default
-//!                out/fairplay-kernel/24A446), and the phone swap commands printed
+//!                out/fairplay-kernel/24B156), and the phone swap commands printed
 //!   --seed-tree D  a writable Data seed tree: the same files land in D/oneios/corefp/...
 //!   --overlay O  another overlay instead of SET/overlay (build.sh passes $WORK/overlay)
 //! ```
@@ -57,10 +57,10 @@ fn usage() {
 
 fn parse(args: &[String]) -> Option<Opts> {
     let o = Opts {
-        set: PathBuf::from("out/image/24A446"),
+        set: PathBuf::from("out/image/24B156"),
         libs: None,
         kernel: None,
-        kernel_out: PathBuf::from("out/fairplay-kernel/24A446"),
+        kernel_out: PathBuf::from("out/fairplay-kernel/24B156"),
         seed_tree: None,
         overlay: None,
     };
