@@ -55,16 +55,8 @@ jobs:
             git -C "$PREFIX/src/cctools-port" checkout -q FETCH_HEAD
             cd "$PREFIX/src/cctools-port/cctools"
             # Stub out optional passes that require libdispatch blocks
-            python3 - <<'PY'
-from pathlib import Path
-for rel, ns, fn in [
-    ("ld64/src/ld/passes/code_dedup.cpp", "dedup", "void doPass(const Options& opts, ld::Internal& state) {}"),
-    ("ld64/src/ld/passes/order.cpp", "order", "void doPass(const Options& opts, ld::Internal& state) {}"),
-]:
-    fp = Path(rel)
-    if fp.exists():
-        fp.write_text(f'#include "Options.h"\n#include "ld.hpp"\nnamespace ld {{ namespace passes {{ namespace {ns} {{ {fn} }} }} }}\n')
-PY
+            printf "#include \"Options.h\"\n#include \"ld.hpp\"\nnamespace ld { namespace passes { namespace dedup { void doPass(const Options& opts, ld::Internal& state) {} } } }\n" > ld64/src/ld/passes/code_dedup.cpp
+            printf "#include \"Options.h\"\n#include \"ld.hpp\"\nnamespace ld { namespace passes { namespace order { void doPass(const Options& opts, ld::Internal& state) {} } } }\n" > ld64/src/ld/passes/order.cpp
             sed -i 's/.*Required library lib.*/echo skipping/' configure
             ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
               CC=clang CXX=clang++ LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
