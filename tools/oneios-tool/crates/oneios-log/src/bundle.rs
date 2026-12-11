@@ -51,6 +51,8 @@ pub struct Bundle {
     pub redactions: crate::redact::Counts,
     /// The session log's `log summary` health text, when it could be computed.
     pub summary: Option<String>,
+    /// Structured FPS/temperature/battery/faults telemetry extracted from `xnuhost-session.log`.
+    pub telemetry: Option<serde_json::Value>,
     /// Whether the engine's check found a survivor (the bundle then fails; this is None on success).
     pub survivors: Vec<String>,
 }
@@ -321,6 +323,7 @@ pub fn build(inputs: &[Input], o: &Options, out: &mut dyn Write) -> Result<Bundl
         bail!("{} identifier(s) survived the redaction (file:line on stderr): attach nothing", bundle.survivors.len());
     }
     bundle.summary = summary_text(&summary_source);
+    bundle.telemetry = summary_source.as_ref().map(|(_, text)| crate::telemetry::extract(text).to_json());
 
     // report.md: the user's draft, cut at 32 KiB on a character boundary.
     let mut report = Vec::new();

@@ -141,6 +141,7 @@ pub static ALL: &[Spec] = &[
     Spec { name: "log", heavy: false, pausable: false, steps: &[], run: log },
     Spec { name: "log-summary", heavy: false, pausable: false, steps: &[], run: log_summary },
     Spec { name: "log-bundle", heavy: false, pausable: false, steps: &[], run: log_bundle },
+    Spec { name: "report-attest", heavy: false, pausable: false, steps: &[], run: report_attest },
     Spec { name: "cpu", heavy: false, pausable: false, steps: &[], run: cpu },
 ];
 
@@ -1464,6 +1465,10 @@ fn log_bundle(rq: &Rq) -> Result<Done, Fail> {
     let include = rq.req.list("include")?;
     let redact = rq.req.opt_flag("redact")?.unwrap_or(true);
     let max_bytes = rq.req.opt_u64("max_bytes")?.unwrap_or(oneios_log::bundle::DEFAULT_MAX_BYTES);
+    let ch_nonce = rq.req.opt_str("challenge_nonce")?;
+    let ch_sig = rq.req.opt_str("challenge_sig")?;
+    let ch_expires = rq.req.opt_str("challenge_expires")?;
+    let ch_difficulty = rq.req.opt_u64("challenge_difficulty")?;
     rq.req.done()?;
     let (inputs, missing) = oneios_log::bundle::stage_inputs(&rq.cx.stage, &include)
         .map_err(|e| Fail::usage(format!("log-bundle: {e:#}")))?;
@@ -1489,6 +1494,8 @@ fn log_bundle(rq: &Rq) -> Result<Done, Fail> {
     let redactions: Value = Value::Object(
         bundle.redactions.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>(),
     );
+    let metrics_json =
+        bundle.telemetry.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()).unwrap_or_default();
     let mut done = Done::new(format!(
         "{} log(s), {} in the zip, SHA-256 {}",
         bundle.files.len(),
@@ -1505,6 +1512,51 @@ fn log_bundle(rq: &Rq) -> Result<Done, Fail> {
     }
     if let Some(summary) = bundle.summary {
         done = done.f("summary", summary);
+    }
+    if let Some(metrics) = bundle.telemetry {
+        done = done.f("metrics", metrics).f("metrics_json", metrics_json.clone());
+    }
+    if let (Some(nonce), Some(sig), Some(expires_at), Some(diff)) = (ch_nonce, ch_sig, ch_expires, ch_difficulty) {
+        let ch = oneios_log::attest::Challenge { nonce, sig, expires_at, difficulty: diff.min(24) as u8 };
+        let fp = oneios_log::attest::device_fp_for_stage(&rq.cx.stage)
+            .map_err(|e| Fail::failed(format!("device_fp: {e:#}")))?;
+        let metrics_sha = if metrics_json.is_empty() {
+            String::new()
+        } else {
+            oneios_log::attest::sha256_hex(metrics_json.as_bytes())
+        };
+        let att = oneios_log::attest::solve_pow(&ch, &fp, &bundle.sha256, &metrics_sha)
+            .map_err(|e| Fail::failed(format!("attest: {e:#}")))?;
+        done = done.f("attestation", att.to_json());
+    }
+    Ok(done)
+}
+
+/// `report-attest`: solve the tracker's SHA-256 PoW challenge for a text-only report (no bundle)
+/// and attach latest session telemetry if `xnuhost.log` exists.
+fn report_attest(rq: &Rq) -> Result<Done, Fail> {
+    let nonce = rq.req.str("challenge_nonce")?;
+    let sig = rq.req.str("challenge_sig")?;
+    let expires_at = rq.req.str("challenge_expires")?;
+    let diff = rq.req.u64("challenge_difficulty")?;
+    rq.req.done()?;
+    let fp =
+        oneios_log::attest::device_fp_for_stage(&rq.cx.stage).map_err(|e| Fail::failed(format!("device_fp: {e:#}")))?;
+    let session_path = format!("{}/session/xnuhost.log", rq.cx.stage.trim_end_matches('/'));
+    let telemetry = std::fs::read(&session_path).ok().map(|raw| {
+        let mut eng = oneios_log::redact::Engine::new();
+        let (clean, _, _) = eng.redact(&String::from_utf8_lossy(&raw));
+        oneios_log::telemetry::extract(&clean).to_json()
+    });
+    let metrics_json = telemetry.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()).unwrap_or_default();
+    let metrics_sha =
+        if metrics_json.is_empty() { String::new() } else { oneios_log::attest::sha256_hex(metrics_json.as_bytes()) };
+    let ch = oneios_log::attest::Challenge { nonce, sig, expires_at, difficulty: diff.min(24) as u8 };
+    let att = oneios_log::attest::solve_pow(&ch, &fp, "", &metrics_sha)
+        .map_err(|e| Fail::failed(format!("attest: {e:#}")))?;
+    let mut done = Done::new("attested").f("attestation", att.to_json());
+    if let Some(m) = telemetry {
+        done = done.f("metrics", m).f("metrics_json", metrics_json);
     }
     Ok(done)
 }

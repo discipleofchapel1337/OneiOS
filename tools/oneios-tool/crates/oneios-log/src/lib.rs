@@ -2,6 +2,7 @@
 //! `runtime/core/src/log.rs` (xh-core) and of the hosted kernel's report lines).
 
 pub mod app_summary;
+pub mod attest;
 pub mod bundle;
 pub mod diff;
 pub mod parse;
@@ -10,6 +11,7 @@ pub mod reports;
 pub mod stacks;
 pub mod summary;
 pub mod table;
+pub mod telemetry;
 pub mod timeline;
 
 use anyhow::{anyhow, bail, Result};
