@@ -221,6 +221,87 @@ fn a_set_with_a_sidecar_keeps_both_addons() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A set whose sidecar came from anywhere but a placing -- no owner-trust.json and no manifest entry for
+/// it -- gets both from the placing instead of an error: the missing shims' whole complaint. The new entry
+/// is `role: overlay`, like a set whose seed carried the trust file.
+#[test]
+fn a_set_without_owner_trust_gets_it_created() {
+    let root = tmp("notrust");
+    let s = root.join("image");
+    std::fs::create_dir_all(&s).unwrap();
+    let (metal, metal_hash) = dylib("NativeAdrenoMetal", b"metal");
+    let (appleid, appleid_hash) = dylib("liboneios-appleid", b"appleid");
+    let side = packed(&[file("addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal", 0o755, &metal)]);
+    std::fs::write(s.join(ADDON), &side).unwrap();
+    let manifest = format!(
+        "{{\"format\": 1, \"build\": \"24A446\", \"device\": \"iPhone18,2\", \"files\": [{{\"path\": \"kernel.kc\", \"size\": 1, \"sha256\": \"{}\"}}]}}\n",
+        "0".repeat(64),
+    );
+    std::fs::write(s.join(MANIFEST), manifest).unwrap();
+    let blob = packed(&[
+        file("addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal", 0o755, &metal),
+        file("addons/liboneios-appleid.dylib", 0o755, &appleid),
+        file("addons/NativeAdrenoMetal.bundle/oneios-target", 0o644, b"iPhone18,2 24A446\n"),
+    ]);
+    runtime(&root, None, &blob);
+    let out = root.join("out");
+    assert_eq!(run(&root, &out), 0);
+    let merged = std::fs::read(out.join(ADDON)).unwrap();
+    assert_eq!(
+        names_of(&merged),
+        [
+            "addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal",
+            "addons/liboneios-appleid.dylib",
+            "addons/NativeAdrenoMetal.bundle/oneios-target",
+        ]
+    );
+    let mut expected = vec![metal_hash, appleid_hash];
+    expected.sort();
+    assert_eq!(listed(&out.join(OUT_TRUST)), expected, "the trust file starts from an empty list");
+    let manifest = json::load(out.join(MANIFEST)).unwrap();
+    let entry = manifest
+        .get("files")
+        .and_then(Value::as_list)
+        .unwrap()
+        .iter()
+        .find(|f| f.get("path").and_then(Value::as_str) == Some(TRUST))
+        .expect("the manifest gains the trust entry");
+    assert_eq!(entry.get("role").and_then(Value::as_str), Some("overlay"));
+    let text = std::fs::read(out.join(OUT_TRUST)).unwrap();
+    assert_eq!(entry.get("size").and_then(Value::as_int), Some(text.len() as i128));
+    assert_eq!(entry.get("sha256").and_then(Value::as_str), Some(oneios_common::sha256_hex(&text).as_str()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The trust file exists but the manifest does not list it: the entry is added, the file's own CDHashes kept.
+#[test]
+fn a_manifest_without_the_trust_entry_gains_it() {
+    let root = tmp("noentry");
+    let s = set(&root, "iPhone18,2", "24A446", &["1".repeat(40)]);
+    let manifest = format!(
+        "{{\"format\": 1, \"build\": \"24A446\", \"device\": \"iPhone18,2\", \"files\": [{{\"path\": \"kernel.kc\", \"size\": 1, \"sha256\": \"{}\"}}]}}\n",
+        "0".repeat(64),
+    );
+    std::fs::write(s.join(MANIFEST), manifest).unwrap();
+    let (appleid, appleid_hash) = dylib("liboneios-appleid", b"appleid");
+    runtime(&root, None, &packed(&[file("addons/liboneios-appleid.dylib", 0o755, &appleid)]));
+    let out = root.join("out");
+    assert_eq!(run(&root, &out), 0);
+    let mut expected = vec!["1".repeat(40), appleid_hash];
+    expected.sort();
+    assert_eq!(listed(&out.join(OUT_TRUST)), expected);
+    let manifest = json::load(out.join(MANIFEST)).unwrap();
+    let entry = manifest
+        .get("files")
+        .and_then(Value::as_list)
+        .unwrap()
+        .iter()
+        .find(|f| f.get("path").and_then(Value::as_str) == Some(TRUST))
+        .expect("the manifest gains the trust entry");
+    assert_eq!(entry.get("role").and_then(Value::as_str), Some("overlay"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A member both hold differently is never silently chosen: the command stops and names it, and writes nothing.
 #[test]
 fn a_member_both_hold_differently_is_an_error() {

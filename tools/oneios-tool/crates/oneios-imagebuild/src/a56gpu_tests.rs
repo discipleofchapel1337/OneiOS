@@ -131,10 +131,20 @@ fn faults_are_errors_and_dir_must_be_empty() {
     let root = tmp("faults");
     runtime(&root, Some("iPhone10,3 20F66"));
     let s = set(&root, "iPhone10,3", "20F66", &"1".repeat(40));
-    // a manifest that does not list owner-trust.json: the addon's code would not be trusted
+    // a manifest that does not list owner-trust.json: the placing adds the entry (role overlay) instead
+    // of refusing, so a set the pieces never reached heals
     std::fs::write(s.join(MANIFEST), "{\"build\": \"20F66\", \"device\": \"iPhone10,3\", \"files\": []}\n").unwrap();
     let plugins = runtime_plugins(&root.join("runtime")).unwrap();
-    assert!(for_set(&s, plugins.as_ref()).unwrap_err().contains("lists no overlay/userland/owner-trust.json"));
+    let placed = for_set(&s, plugins.as_ref()).unwrap().expect("a placing for the healed set");
+    let manifest: Value = json::parse(&placed.manifest).unwrap();
+    let entry = manifest
+        .get("files")
+        .and_then(Value::as_list)
+        .unwrap()
+        .iter()
+        .find(|f| f.get("path").and_then(Value::as_str) == Some(TRUST))
+        .expect("the manifest gains the trust entry");
+    assert_eq!(entry.get("role").and_then(Value::as_str), Some("overlay"));
     // an out folder that is not empty
     let out = root.join("out");
     std::fs::create_dir(&out).unwrap();

@@ -165,27 +165,53 @@ pub fn hash_list(files: &[AddonFile]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// owner-trust.json's text with `hashes` merged in and the manifest with its entry updated: the entry's
+/// size and SHA-256 refreshed, or a new `role: overlay` entry appended when the set never had one; a set
+/// without the trust file starts from an empty CDHash list. A placing's whole job is putting the pieces
+/// into a set that lacks them, so a missing trust file or entry heals here instead of refusing (a set
+/// whose sidecar came from anywhere but a placing has neither). owner-trust.json is ours -- the seed's
+/// trust of our sidecars -- never Apple's. A malformed trust file or a manifest without a files list
+/// still refuses.
+pub fn finish_trust(set: &Path, mut manifest: Value, hashes: &[String]) -> Result<(String, Value, usize), String> {
+    let tpath = set.join(TRUST);
+    let text = match std::fs::read_to_string(&tpath) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{\"cdhashes\": []}\n".to_string(),
+        Err(e) => return Err(format!("{}: {e}", tpath.display())),
+    };
+    let (trust, new) = trust_with(&text, hashes)?;
+    let files = manifest.get_mut("files").ok_or("manifest.json has no \"files\" list")?;
+    let Value::List(list) = files else { return Err("manifest.json \"files\" is not a list".into()) };
+    let sha = oneios_common::sha256_hex(trust.as_bytes());
+    match list.iter_mut().find(|f| f.get("path").and_then(Value::as_str) == Some(TRUST)) {
+        Some(entry) => {
+            entry.set("size", trust.len() as u64);
+            entry.set("sha256", sha);
+        }
+        None => {
+            let mut entry = Value::dict();
+            entry.set("path", TRUST);
+            entry.set("size", trust.len() as u64);
+            entry.set("sha256", sha);
+            entry.set("role", "overlay");
+            list.push(entry);
+        }
+    }
+    Ok((trust, manifest, new))
+}
+
 /// The placing for a set: `manifest` with owner-trust.json's entry updated to the new trust file (its CDHashes
-/// merged into the set's own), and the three files as they become.
+/// merged into the set's own, creating the file and the entry when the set has neither), and the three files
+/// as they become.
 pub fn finish(
     set: &Path,
-    mut manifest: Value,
+    manifest: Value,
     blob: Vec<u8>,
     hashes: &[String],
     members: usize,
     added: usize,
 ) -> Result<Placed, String> {
-    let tpath = set.join(TRUST);
-    let text = std::fs::read_to_string(&tpath).map_err(|e| format!("{}: {e}", tpath.display()))?;
-    let (trust, new) = trust_with(&text, hashes)?;
-    let files = manifest.get_mut("files").ok_or("manifest.json has no \"files\" list")?;
-    let Value::List(list) = files else { return Err("manifest.json \"files\" is not a list".into()) };
-    let entry = list
-        .iter_mut()
-        .find(|f| f.get("path").and_then(Value::as_str) == Some(TRUST))
-        .ok_or("manifest.json lists no overlay/userland/owner-trust.json: the addon's code would not be trusted")?;
-    entry.set("size", trust.len() as u64);
-    entry.set("sha256", oneios_common::sha256_hex(trust.as_bytes()));
+    let (trust, manifest, new) = finish_trust(set, manifest, hashes)?;
     let manifest = json::dumps(&manifest, Some(2), false) + "\n";
     Ok(Placed { addon: blob, trust, manifest, members, added, cdhashes: hashes.len(), new })
 }

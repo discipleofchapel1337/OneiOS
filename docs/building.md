@@ -1113,9 +1113,10 @@ $S/runtime/bin/oneios-tool image sapd-place --stage $S --out DIR --kit KITDIR  #
   `DIR/owner-trust.json` and `DIR/manifest.json`. The last line is
   `@@SAPD placed: kernel.kc.gpuaddon SHA BYTES; owner-trust.json SHA; manifest.json SHA`, which is what proves it
   worked; `@@SAPD none: WHY` (exit 0, `DIR` left empty); `@@SAPD error: WHY` (exit 1, for a kit file that is missing,
-  unsigned or not an iOS Mach-O, a set without `manifest.json` or without a listed `owner-trust.json`, a staged
+  unsigned or not an iOS Mach-O, a set without `manifest.json`, a staged
   runtime add-on that cannot be read, or an add-on
-  over xnuhost's 64 MiB limit); exit 3 for a wrong command line. The app's root script moves the three files into
+  over xnuhost's 64 MiB limit); exit 3 for a wrong command line. A set without `overlay/userland/owner-trust.json`
+  or without its manifest entry gets both created, as `addon-merge` does. The app's root script moves the three files into
   `image/`.
 
 ### The same by hand (when the CLI fails or lacks a command)
