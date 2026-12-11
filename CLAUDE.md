@@ -75,6 +75,11 @@ kernel. Read first: [README.md](README.md) (status), [docs/architecture.md](docs
 > or project documentation. Keep status tables concise, professional, and plain text (`Works`, `In progress`,
 > `Not working`, etc.).
 
+> **Never do single-threaded GPU or frame-path work (2026-12-11).** Never put single-threaded per-frame CPU work
+> (such as full-frame pixel scans, tile hashing, blits, format conversions, or shader/buffer processing) on the GPU or
+> display hot path. Compute it directly on the GPU (Vulkan/KGSL/Metal) whenever possible, or split it across
+> multithreaded CPU workers (e.g. `COPY_POOL` / parallel strips) when CPU work is unavoidable — never single-threaded.
+
 - **Guard XNU diagnostic hooks before any dereference (2026-11-29).** In `kernel/patches/oneios-hosted/`, every
   diagnostic or optional hook must check its boot-arg/enabled gate *before* evaluating caller arguments or casting or
   dereferencing any IOKit/XNU pointer (never pass `((IODataQueueInternal *) ...)->...` or `OSDynamicCast(...)` inside
