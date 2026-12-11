@@ -1,3 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+python3 - <<'PY'
 from pathlib import Path
 
 def patch_file(p, old, new):
@@ -126,3 +129,4 @@ patch_file(
     "#define VK_ENTRY_WEAK __attribute__ ((weak))",
     "#ifdef __APPLE__\n#define VK_ENTRY_WEAK __attribute__ ((weak_import))\n#else\n#define VK_ENTRY_WEAK __attribute__ ((weak))\n#endif",
 )
+PY

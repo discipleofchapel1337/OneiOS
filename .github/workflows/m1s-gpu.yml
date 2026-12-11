@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/m1s-gpu.yml'
-      - 'scripts/patch_radv.py'
+      - 'scripts/patch_radv.sh'
 permissions:
   contents: read
 jobs:
@@ -23,7 +23,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             clang-19 lld-19 llvm-19 ninja-build bison flex glslang-tools \
-            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config libdispatch-dev
+            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
           pip install --break-system-packages meson mako pyyaml packaging
@@ -36,7 +36,7 @@ jobs:
           git -C out/cctools/src fetch -q --depth 1 https://github.com/tpoechtrager/cctools-port.git 3e694ee7393af2a4ce8bd6e7dae28fe37450aa87
           git -C out/cctools/src checkout -q FETCH_HEAD
           cd out/cctools/src/cctools
-          sed -i 's/Required library libdispatch not installed/warning: skipping libdispatch/' configure || true
+          sed -i 's/.*Required library libdispatch not installed.*/echo skipping libdispatch/' configure
           CC=clang CXX=clang++ ./configure --prefix="${{ github.workspace }}/out/cctools/inst" >/dev/null
           make -C libstuff -j4 >/dev/null
           make -C misc codesign_allocate -j4 >/dev/null
@@ -70,7 +70,7 @@ jobs:
           for p in "${{ github.workspace }}"/userland/metal-amd/patches/mesa/000[123467]*.patch; do
             git -C "$SRC" apply "$p"
           done
-          python3 "${{ github.workspace }}/scripts/patch_radv.py"
+          bash "${{ github.workspace }}/scripts/patch_radv.sh"
           cat <<CROSS > "$OUT/ios-cross.txt"
           [binaries]
           c = 'clang'
