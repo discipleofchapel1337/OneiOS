@@ -54,31 +54,7 @@ jobs:
             git -C "$PREFIX/src/cctools-port" checkout -q FETCH_HEAD
             cd "$PREFIX/src/cctools-port/cctools"
             mkdir -p "$PREFIX/include/dispatch"
-            printf "%s\n" "#ifndef _ONEIOS_DISPATCH_STUB_H" "#define _ONEIOS_DISPATCH_STUB_H" "#include <stddef.h>" "#include <stdint.h>" "#ifdef __cplusplus" "extern \"C\" {" "#endif" "typedef long dispatch_once_t;" "typedef void *dispatch_queue_t;" "typedef void (^dispatch_block_t)(void);" "static inline void dispatch_once(dispatch_once_t *pred, dispatch_block_t block) { if (*pred == 0) { *pred = 1; block(); } }" "static inline dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags) { (void)identifier; (void)flags; return NULL; }" "static inline void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t)) { (void)queue; for (size_t i = 0; i < iterations; i++) block(i); }" "#ifdef __cplusplus" "}" "#endif" "#endif" > "$PREFIX/include/dispatch/dispatch.h"
-            #define _ONEIOS_DISPATCH_STUB_H
-            #include <stddef.h>
-            #include <stdint.h>
-            #ifdef __cplusplus
-            extern "C" {
-            #endif
-            typedef long dispatch_once_t;
-            typedef void *dispatch_queue_t;
-            typedef void (^dispatch_block_t)(void);
-            static inline void dispatch_once(dispatch_once_t *pred, dispatch_block_t block) {
-            if (*pred == 0) { *pred = 1; block(); }
-            }
-            static inline dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags) {
-            (void)identifier; (void)flags; return NULL;
-            }
-            static inline void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t)) {
-            (void)queue;
-            for (size_t i = 0; i < iterations; i++) block(i);
-            }
-            #ifdef __cplusplus
-            }
-            #endif
-            #endif
-            DISPATCH
+            echo "I2lmbmRlZiBfT05FSU9TX0RJU1BBVENIX1NUVUJfSAojZGVmaW5lIF9PTkVJT1NfRElTUEFUQ0hfU1RVQl9ICiNpbmNsdWRlIDxzdGRkZWYuaD4KI2luY2x1ZGUgPHN0ZGludC5oPgojaWZkZWYgX19jcGx1c3BsdXMKZXh0ZXJuICJDIiB7CiNlbmRpZgp0eXBlZGVmIGxvbmcgZGlzcGF0Y2hfb25jZV90Owp0eXBlZGVmIHZvaWQgKmRpc3BhdGNoX3F1ZXVlX3Q7CnR5cGVkZWYgdm9pZCAoXmRpc3BhdGNoX2Jsb2NrX3QpKHZvaWQpOwpzdGF0aWMgaW5saW5lIHZvaWQgZGlzcGF0Y2hfb25jZShkaXNwYXRjaF9vbmNlX3QgKnByZWQsIGRpc3BhdGNoX2Jsb2NrX3QgYmxvY2spIHsgaWYgKCpwcmVkID09IDApIHsgKnByZWQgPSAxOyBibG9jaygpOyB9IH0Kc3RhdGljIGlubGluZSBkaXNwYXRjaF9xdWV1ZV90IGRpc3BhdGNoX2dldF9nbG9iYWxfcXVldWUobG9uZyBpZGVudGlmaWVyLCB1bnNpZ25lZCBsb25nIGZsYWdzKSB7ICh2b2lkKWlkZW50aWZpZXI7ICh2b2lkKWZsYWdzOyByZXR1cm4gTlVMTDsgfQpzdGF0aWMgaW5saW5lIHZvaWQgZGlzcGF0Y2hfYXBwbHkoc2l6ZV90IGl0ZXJhdGlvbnMsIGRpc3BhdGNoX3F1ZXVlX3QgcXVldWUsIHZvaWQgKF5ibG9jaykoc2l6ZV90KSkgeyAodm9pZClxdWV1ZTsgZm9yIChzaXplX3QgaSA9IDA7IGkgPCBpdGVyYXRpb25zOyBpKyspIGJsb2NrKGkpOyB9CiNpZmRlZiBfX2NwbHVzcGx1cwp9CiNlbmRpZgojZW5kaWYK" | base64 -d > "$PREFIX/include/dispatch/dispatch.h"
             sed -i 's/.*Required library lib.*/echo skipping/' configure
             ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
               CC=clang CXX=clang++ CPPFLAGS="-I$PREFIX/include -fblocks" LDFLAGS="-Wl,-rpath,$PREFIX/lib -lBlocksRuntime" \
