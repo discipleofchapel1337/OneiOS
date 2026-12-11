@@ -620,9 +620,35 @@ struct StripTask {
 // strictly disjoint writable slice carved from the caller's `Frame` via `split_at_mut`.
 unsafe impl Send for StripTask {}
 
+#[derive(Clone, Copy)]
+struct HashStripTask {
+    entries_ptr: *const Entry,
+    entries_len: usize,
+    offset: u64,
+    stride: u32,
+    width: u32,
+    height: u32,
+    tile: u32,
+    ty0: u32,
+    ty1: u32,
+    out_ptr: *mut u64,
+    out_len: usize,
+}
+
+// SAFETY: `HashStripTask` is dispatched only while the caller holds `CopyPool::call_lock` and blocks on `done_cv` until
+// all workers finish; `entries_ptr..entries_len` is immutably borrowed for the entire dispatch and each strip holds a
+// strictly disjoint writable tile-row slice carved from the caller's `out` via `split_at_mut`.
+unsafe impl Send for HashStripTask {}
+
+#[derive(Clone, Copy)]
+enum PoolTask {
+    Copy(StripTask),
+    TileHash(HashStripTask),
+}
+
 struct PoolState {
     gen: u64,
-    tasks: [Option<StripTask>; COPY_WORKERS],
+    tasks: [Option<PoolTask>; COPY_WORKERS],
     remaining: usize,
     ok: bool,
 }
@@ -684,25 +710,47 @@ fn copy_worker_main(shared: Arc<PoolShared>, idx: usize) {
             }
         }
         let mut guard = FinishGuard { shared: &shared, ok: false };
-        // SAFETY: caller holds `call_lock` and blocks on `done_cv` until `remaining == 0`, keeping `entries` alive
-        // and immutably borrowed for the duration of `copy_raw_strip`.
-        let entries = unsafe { std::slice::from_raw_parts(task.entries_ptr, task.entries_len) };
-        // SAFETY: `task.dst_ptr..task.dst_len` is a strictly disjoint writable slice carved via `split_at_mut` from
-        // the caller's exclusively borrowed `Frame`, alive until `remaining` reaches 0.
-        let strip_dst = unsafe { std::slice::from_raw_parts_mut(task.dst_ptr, task.dst_len) };
-        guard.ok = copy_raw_strip(
-            &task.scan,
-            entries,
-            &task.rect,
-            task.y0,
-            task.y1,
-            task.d_width,
-            task.d_stride,
-            4,
-            strip_dst,
-        );
-        // Drain this worker core's write-combining buffer before FinishGuard signals completion to `xh-drm-copy`.
-        wc_store_barrier();
+        match task {
+            PoolTask::Copy(task) => {
+                // SAFETY: caller holds `call_lock` and blocks on `done_cv` until `remaining == 0`, keeping `entries`
+                // alive and immutably borrowed for the duration of `copy_raw_strip`.
+                let entries = unsafe { std::slice::from_raw_parts(task.entries_ptr, task.entries_len) };
+                // SAFETY: `task.dst_ptr..task.dst_len` is a strictly disjoint writable slice carved via `split_at_mut`
+                // from the caller's exclusively borrowed `Frame`, alive until `remaining` reaches 0.
+                let strip_dst = unsafe { std::slice::from_raw_parts_mut(task.dst_ptr, task.dst_len) };
+                guard.ok = copy_raw_strip(
+                    &task.scan,
+                    entries,
+                    &task.rect,
+                    task.y0,
+                    task.y1,
+                    task.d_width,
+                    task.d_stride,
+                    4,
+                    strip_dst,
+                );
+                // Drain this worker core's write-combining buffer before FinishGuard signals completion to `xh-drm-copy`.
+                wc_store_barrier();
+            }
+            PoolTask::TileHash(task) => {
+                // SAFETY: caller holds `call_lock` and blocks on `done_cv` until `remaining == 0`, keeping `entries`
+                // alive and immutably borrowed for the duration of `blob_tile_hashes_band`.
+                let entries = unsafe { std::slice::from_raw_parts(task.entries_ptr, task.entries_len) };
+                // SAFETY: `task.out_ptr..task.out_len` is a strictly disjoint writable slice of tile-row hashes carved
+                // via `split_at_mut` from the caller's `out`, alive until `remaining` reaches 0.
+                let strip_out = unsafe { std::slice::from_raw_parts_mut(task.out_ptr, task.out_len) };
+                guard.ok = blob_tile_hashes_band(
+                    entries,
+                    task.offset,
+                    task.stride,
+                    (task.width, task.height),
+                    task.tile,
+                    task.ty0,
+                    task.ty1,
+                    strip_out,
+                );
+            }
+        }
     }
 }
 
@@ -791,7 +839,7 @@ fn blob_rows_bgrx_parallel(scan: &Scan, entries: &[Entry], rect: &Rect, dst: &Fr
         let (strip_slice, tail) = after_skip.split_at_mut(eb - sb);
         rest = tail;
         cur_off = eb;
-        worker_tasks[w] = Some(StripTask {
+        worker_tasks[w] = Some(PoolTask::Copy(StripTask {
             entries_ptr: entries.as_ptr(),
             entries_len: entries.len(),
             scan: *scan,
@@ -802,7 +850,7 @@ fn blob_rows_bgrx_parallel(scan: &Scan, entries: &[Entry], rect: &Rect, dst: &Fr
             d_stride: dst.stride,
             dst_ptr: strip_slice.as_mut_ptr(),
             dst_len: strip_slice.len(),
-        });
+        }));
     }
 
     {
@@ -831,36 +879,29 @@ fn blob_rows_bgrx_parallel(scan: &Scan, entries: &[Entry], rect: &Rect, dst: &Fr
     Some(my_ok && workers_ok)
 }
 
-/// Hashes a BGRX blob scanout's tiles: `out` gets one u64 per `tile` x `tile` tile of the `width` x `height` frame
-/// (row-major, `width.div_ceil(tile)` a row), accumulated over the tile's rows as they are read from the guest's
-/// pages. The caller zeroes `out` first; the same frame gives the same hashes however the segments split it (words are
-/// assembled relative to the tile's start, across segment boundaries). One pass over the frame, row by row: each guest
-/// segment is taken as one slice and split between the tiles at the tile boundaries, not one `guest` walk a tile row.
-/// False: a segment is not guest RAM, the blob is shorter than the frame, the stride cannot hold a row, or `out` is too
-/// small. Per-row hashes are folded with the row index and an odd multiplier, so the 64 rows of a solid tile never
-/// cancel (a plain rotate-and-xor would give every solid tile the same hash). Not cryptographic: a change that keeps
-/// a tile's word sum and rotated-xor is missed, which screen content (unlike an adversary) does not arrange.
-pub(crate) fn blob_tile_hashes(
+/// Hashes one horizontal band of tile rows `[ty0..ty1)` into `out_band` (whose length is `(ty1 - ty0) * tiles_x`).
+#[allow(clippy::too_many_arguments)]
+fn blob_tile_hashes_band(
     entries: &[Entry],
     offset: u64,
     stride: u32,
     (width, height): (u32, u32),
     tile: u32,
-    out: &mut [u64],
+    ty0: u32,
+    ty1: u32,
+    out_band: &mut [u64],
 ) -> bool {
-    if width == 0 || height == 0 || tile == 0 || u64::from(stride) < u64::from(width) * 4 {
-        return false;
-    }
-    let tiles_x = width.div_ceil(tile);
-    let tiles_y = height.div_ceil(tile);
-    if out.len() < (tiles_x * tiles_y) as usize {
-        return false;
+    let tiles_x = width.div_ceil(tile) as usize;
+    let y0 = ty0.saturating_mul(tile);
+    let y1 = ty1.saturating_mul(tile).min(height);
+    if y0 >= y1 {
+        return true;
     }
     let row_bytes = u64::from(width) * 4;
     // The segment cursor is carried across rows: rows only move forward.
     let mut seg = 0usize;
     let mut seg_start = 0u64; // the blob byte at which entries[seg] begins
-    for y in 0..height {
+    for y in y0..y1 {
         let row_start = offset + u64::from(y) * u64::from(stride);
         while seg < entries.len() && row_start >= seg_start + entries[seg].length as u64 {
             seg_start += entries[seg].length as u64;
@@ -904,8 +945,8 @@ pub(crate) fn blob_tile_hashes(
                         xr ^= v.rotate_left(words & 63);
                         words += 1;
                     }
-                    let i = (y / tile) as usize * tiles_x as usize + (x / tile) as usize;
-                    out[i] = fold_tile_row(out[i], mix_tile(sum, xr, words), y);
+                    let i = (y / tile - ty0) as usize * tiles_x + (x / tile) as usize;
+                    out_band[i] = fold_tile_row(out_band[i], mix_tile(sum, xr, words), y);
                     x += tw;
                     if x >= width {
                         break;
@@ -921,6 +962,101 @@ pub(crate) fn blob_tile_hashes(
         seg_start = ss;
     }
     true
+}
+
+/// Parallel 4-strip tile hashing across [`COPY_POOL`] (`xh-drm-copy` + `xh-drm-cp1..3`). Returns `None` when the
+/// frame is too small for parallel fan-out or no workers are available.
+fn blob_tile_hashes_parallel(
+    entries: &[Entry],
+    offset: u64,
+    stride: u32,
+    (width, height): (u32, u32),
+    tile: u32,
+    out: &mut [u64],
+) -> Option<bool> {
+    let pool = copy_pool();
+    let tiles_x = width.div_ceil(tile) as usize;
+    let tiles_y = height.div_ceil(tile);
+    let strips = pool.workers + 1;
+    if pool.workers == 0 || tiles_y < strips as u32 || u64::from(width) * u64::from(height) < PARALLEL_MIN_PIXELS {
+        return None;
+    }
+    let _call = lock(&pool.call_lock);
+    let mut bounds = [(0u32, 0u32); COPY_STRIPS];
+    for (i, slot) in bounds.iter_mut().enumerate().take(strips) {
+        let ty0 = (tiles_y as usize * i / strips) as u32;
+        let ty1 = (tiles_y as usize * (i + 1) / strips) as u32;
+        debug_assert!(ty0 < ty1);
+        *slot = (ty0, ty1);
+    }
+    let (ty0_0, ty1_0) = bounds[0];
+    let (strip0_out, mut rest) = out.split_at_mut((ty1_0 - ty0_0) as usize * tiles_x);
+    let mut worker_tasks = [None; COPY_WORKERS];
+    for w in 0..pool.workers {
+        let (ty0, ty1) = bounds[w + 1];
+        let len = (ty1 - ty0) as usize * tiles_x;
+        let (band, tail) = rest.split_at_mut(len);
+        rest = tail;
+        worker_tasks[w] = Some(PoolTask::TileHash(HashStripTask {
+            entries_ptr: entries.as_ptr(),
+            entries_len: entries.len(),
+            offset,
+            stride,
+            width,
+            height,
+            tile,
+            ty0,
+            ty1,
+            out_ptr: band.as_mut_ptr(),
+            out_len: band.len(),
+        }));
+    }
+    {
+        let mut st = lock(&pool.shared.mu);
+        debug_assert_eq!(st.remaining, 0);
+        st.tasks = worker_tasks;
+        st.remaining = pool.workers;
+        st.ok = true;
+        st.gen = st.gen.wrapping_add(1);
+        pool.shared.start_cv.notify_all();
+    }
+    let my_ok = blob_tile_hashes_band(entries, offset, stride, (width, height), tile, ty0_0, ty1_0, strip0_out);
+    let workers_ok = {
+        let mut st = lock(&pool.shared.mu);
+        while st.remaining > 0 {
+            st = pool.shared.done_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.ok
+    };
+    Some(my_ok && workers_ok)
+}
+
+/// Hashes a BGRX blob scanout's tiles: `out` gets one u64 per `tile` x `tile` tile of the `width` x `height` frame
+/// (row-major, `width.div_ceil(tile)` a row), accumulated over the tile's rows as they are read from the guest's
+/// pages. Fans large frames across the 4-thread [`COPY_POOL`] (`xh-drm-copy` + `xh-drm-cp1..3`) so tile hashing never
+/// runs single-threaded on the frame path. The caller zeroes `out` first; the same frame gives the same hashes however
+/// the segments split it (words are assembled relative to the tile's start, across segment boundaries).
+pub(crate) fn blob_tile_hashes(
+    entries: &[Entry],
+    offset: u64,
+    stride: u32,
+    (width, height): (u32, u32),
+    tile: u32,
+    out: &mut [u64],
+) -> bool {
+    if width == 0 || height == 0 || tile == 0 || u64::from(stride) < u64::from(width) * 4 {
+        return false;
+    }
+    let tiles_x = width.div_ceil(tile);
+    let tiles_y = height.div_ceil(tile);
+    let needed = (tiles_x as usize).saturating_mul(tiles_y as usize);
+    if out.len() < needed {
+        return false;
+    }
+    if let Some(ok) = blob_tile_hashes_parallel(entries, offset, stride, (width, height), tile, &mut out[..needed]) {
+        return ok;
+    }
+    blob_tile_hashes_band(entries, offset, stride, (width, height), tile, 0, tiles_y, &mut out[..needed])
 }
 
 /// Folds one tile row's hash into the tile's. Multiplication by an odd constant (invertible) with the row index mixed

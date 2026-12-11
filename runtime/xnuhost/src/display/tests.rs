@@ -1969,3 +1969,35 @@ fn packed_visible_span_excludes_padding_after_last_row() {
     assert!(drm_frame_span((1080, 2340), 0, 4352, 10183647).is_none());
     assert_eq!(drm_frame_span((2, 2), 64, 16, 4096), Some(88));
 }
+
+#[test]
+fn damage_track_bypasses_hashing_during_active_full_motion_and_resumes_at_idle() {
+    let mut track = DamageTrack::new();
+    assert!(!track.prepare(1440, 3120, 1440 * 4));
+    // First frame always hashes to build baseline.
+    let (do_hash, _) = track.begin_frame(1_000_000);
+    assert!(do_hash);
+    track.commit(0);
+
+    // 120 Hz active full-frame motion (8.3 ms later, >= 50% changed) arms motion bypass.
+    let (do_hash, gap) = track.begin_frame(1_008_333);
+    assert!(do_hash);
+    assert!(gap < MOTION_GAP_US);
+    track.note_diff(gap, &DamageSet::full(1440, 3120));
+    for i in 1..=u64::from(MOTION_BYPASS_FRAMES) {
+        let (do_hash, _) = track.begin_frame(1_008_333 + (i as i64) * 8_333);
+        assert!(!do_hash, "active motion frame {i} should bypass tile hashing");
+    }
+    // After MOTION_BYPASS_FRAMES frames, the periodic probe hashes once.
+    let probe_t = 1_008_333 + (i64::from(MOTION_BYPASS_FRAMES) + 1) * 8_333;
+    let (do_hash, _) = track.begin_frame(probe_t);
+    assert!(do_hash, "periodic probe must re-enable hashing");
+
+    // Re-arm motion bypass, then simulate motion pausing (>= MOTION_GAP_US): bypass clears immediately.
+    track.note_diff(8_333, &DamageSet::full(1440, 3120));
+    let (do_hash, gap) = track.begin_frame(probe_t + MOTION_GAP_US + 1_000);
+    assert!(do_hash, "pause >= MOTION_GAP_US must resume tile hashing immediately");
+    track.note_diff(gap, &DamageSet::from_rect((0, 0, 64, 64)));
+    let (do_hash, _) = track.begin_frame(probe_t + MOTION_GAP_US + 9_333);
+    assert!(do_hash, "small partial damage must stay in tile-diff mode");
+}

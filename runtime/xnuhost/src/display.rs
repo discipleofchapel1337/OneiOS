@@ -4622,10 +4622,17 @@ impl DrmCopyStages {
 /// the 8-rectangle cap folds them into the whole frame.
 const DAMAGE_TILE: u32 = 64;
 
+/// Active-motion gap threshold (40 ms = >=25 Hz animation/scroll bursts) and consecutive frames to bypass tile
+/// hashing once a full-frame animation is detected, avoiding a redundant full-scanout read before every parallel copy.
+const MOTION_GAP_US: i64 = 40_000;
+const MOTION_BYPASS_FRAMES: u8 = 24;
+
 /// The copy thread's tile baseline: the hashes of the frame last put on the panel, and the geometry they belong to.
 /// The guest's flush rectangle is only a hint (SurfaceFlinger flushes the whole scanout for a moving clock), so the
-/// frame is compared tile by tile against this baseline instead. Memory: one u64 per tile (9 KiB at the S24 Ultra's
-/// panel, 2.4 KiB at the 720x1560 upscale source), never a copy of the previous frame.
+/// frame is compared tile by tile against this baseline instead (fanned across `COPY_POOL`'s 4 threads). During
+/// sustained full-frame animations (`>= 50%` of pixels changing at `< 40 ms` cadence), tile hashing is bypassed for
+/// up to [`MOTION_BYPASS_FRAMES`] frames so active 120 Hz frames go straight to the 4-thread parallel copy without
+/// reading the scanout twice. Memory: one u64 per tile (9 KiB at the S24 Ultra's panel, 2.4 KiB at 720x1560).
 struct DamageTrack {
     w: u32,
     h: u32,
@@ -4639,8 +4646,12 @@ struct DamageTrack {
     /// The `Drm::damage_epoch` the baseline belongs to.
     epoch: u64,
     /// False: the frame on the panel is not the one `baseline` describes (a first frame, a resolution change, a sync
-    /// frame, a failed hash or copy): the next frame is copied whole.
+    /// frame, a bypassed motion frame, a failed hash or copy): the next frame is copied whole.
     valid: bool,
+    /// Remaining consecutive active-motion frames that bypass tile hashing and go straight to parallel copy.
+    motion_bypass: u8,
+    /// Timestamp (`now_us()`) of the previous frame handled by this tracker (0 before first frame).
+    last_frame_us: i64,
 }
 
 impl DamageTrack {
@@ -4655,6 +4666,8 @@ impl DamageTrack {
             scratch: Vec::new(),
             epoch: 0,
             valid: false,
+            motion_bypass: 0,
+            last_frame_us: 0,
         }
     }
 
@@ -4679,7 +4692,38 @@ impl DamageTrack {
         self.scratch.clear();
         self.scratch.resize(n, 0);
         self.valid = false;
+        self.motion_bypass = 0;
         false
+    }
+
+    /// Decides whether this frame should run parallel tile hashing (`true`) or bypass directly to the 4-thread
+    /// parallel copy (`false`) because an active full-frame animation is in progress. Returns `(should_hash, gap_us)`.
+    fn begin_frame(&mut self, now_us: i64) -> (bool, i64) {
+        let gap_us = if self.last_frame_us > 0 { now_us.saturating_sub(self.last_frame_us) } else { i64::MAX };
+        self.last_frame_us = now_us;
+        if self.motion_bypass > 0 && gap_us < MOTION_GAP_US {
+            self.motion_bypass -= 1;
+            return (false, gap_us);
+        }
+        self.motion_bypass = 0;
+        (true, gap_us)
+    }
+
+    /// Updates active-motion bypass after a valid tile diff: when at least half of the frame changed during an active
+    /// burst (`gap_us < MOTION_GAP_US`), bypass tile hashing for the next [`MOTION_BYPASS_FRAMES`] frames so 120 Hz
+    /// animations avoid double-reading the scanout; otherwise stay in tile-diff mode for idle skipping / partial copy.
+    fn note_diff(&mut self, gap_us: i64, damage: &DamageSet) {
+        let total = u64::from(self.w) * u64::from(self.h);
+        if total == 0 || gap_us >= MOTION_GAP_US {
+            self.motion_bypass = 0;
+            return;
+        }
+        let changed: u64 = damage.rects().iter().map(|&(_, _, w, h)| u64::from(w) * u64::from(h)).sum();
+        if changed.saturating_mul(2) >= total {
+            self.motion_bypass = MOTION_BYPASS_FRAMES;
+        } else {
+            self.motion_bypass = 0;
+        }
     }
 
     /// The tiles that differ from the baseline, as rectangles (empty: the frame is unchanged and can be skipped).
@@ -4921,17 +4965,21 @@ fn drm_copy_main() {
             job.size == (d.frame.width, d.frame.height) && u64::from(job.stride) >= u64::from(job.size.0) * 4;
         if trackable {
             let same_geometry = track.prepare(job.size.0, job.size.1, job.stride);
-            track.scratch.fill(0);
-            hashed = crate::virtio_gpu::blob_tile_hashes(
-                &job.entries,
-                job.offset,
-                job.stride,
-                job.size,
-                DAMAGE_TILE,
-                &mut track.scratch,
-            );
-            if same_geometry && track.valid && hashed {
-                candidate = track.diff();
+            let (do_hash, gap_us) = track.begin_frame(t0);
+            if do_hash {
+                track.scratch.fill(0);
+                hashed = crate::virtio_gpu::blob_tile_hashes(
+                    &job.entries,
+                    job.offset,
+                    job.stride,
+                    job.size,
+                    DAMAGE_TILE,
+                    &mut track.scratch,
+                );
+                if same_geometry && track.valid && hashed {
+                    candidate = track.diff();
+                    track.note_diff(gap_us, &candidate);
+                }
             }
         } else {
             // Not the frame the tile grid describes (another resolution, a stride that cannot hold it): copy it all

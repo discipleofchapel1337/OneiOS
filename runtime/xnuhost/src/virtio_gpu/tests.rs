@@ -1808,6 +1808,43 @@ fn blob_tile_hashes_distinguish_solid_colours() {
     assert!(hashes.iter().all(|&h| h != 0), "no solid tile folds to zero: {hashes:?}");
 }
 
+/// Parallel 4-strip `blob_tile_hashes` (`COPY_POOL`) matches `blob_tile_hashes_band` bit-for-bit across a large
+/// frame split across uneven guest segments.
+#[test]
+fn blob_tile_hashes_parallel_matches_serial_across_strips() {
+    testing::install();
+    drm_copy_init();
+    let (w, h) = (512u32, 512u32); // 262,144 pixels >= PARALLEL_MIN_PIXELS, 8x8 tiles
+    let stride = w * 4 + 32; // include row padding
+    let bytes = (stride * h) as usize;
+    let ram = GuestRam::new(bytes);
+    let mut frame = vec![0u8; bytes];
+    for (i, b) in frame.iter_mut().enumerate() {
+        *b = ((i * 37) ^ (i >> 7)) as u8;
+    }
+    ram.write(0, &frame);
+    let mut entries = Vec::new();
+    let mut pos = 0usize;
+    let mut step = 4096usize;
+    while pos < bytes {
+        let take = step.min(bytes - pos);
+        entries.push(Entry::new(ram.pa(pos), take as u32));
+        pos += take;
+        step = if step == 4096 { 12288 } else { 4096 };
+    }
+    let tiles_x = w.div_ceil(64) as usize;
+    let tiles_y = h.div_ceil(64);
+    let n = tiles_x * tiles_y as usize;
+    let mut serial = vec![0u64; n];
+    assert!(blob_tile_hashes_band(&entries, 0, stride, (w, h), 64, 0, tiles_y, &mut serial));
+    let mut parallel = vec![0u64; n];
+    assert_eq!(blob_tile_hashes_parallel(&entries, 0, stride, (w, h), 64, &mut parallel), Some(true));
+    assert_eq!(parallel, serial, "parallel tile hashing must match serial bit-for-bit");
+    let mut via_entry = vec![0u64; n];
+    assert!(blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut via_entry));
+    assert_eq!(via_entry, serial);
+}
+
 /// Parallel 4-strip `blob_rows_bgrx` (`xh-drm-copy` + `xh-drm-cp1..3`) matches single-threaded `Gpu::rows_into`
 /// byte-for-byte across S24 Ultra dimensions/mismatched strides (`1440x3120`, `scan.stride 5888 != d.stride 5760`),
 /// multi-segment guest backings including mid-pixel segment splits, partial dirty rects, matching strides with
