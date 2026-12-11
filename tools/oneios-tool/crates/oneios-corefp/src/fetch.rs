@@ -20,7 +20,7 @@
 //!
 //! ```text
 //! @@APKFET file: <name> <sha256> <bytes>      one per downloaded file
-//! @@APKFET fetched: <n> files, <bytes> bytes (<names>, <arch>)
+//! @@APKFET fetched: <n> files                 (last line, matching `sapd kit-fetch`'s `@@KIT placed: N files`)
 //! @@APKFET none: WHY                          (no arm64 build found; DIR left empty, exit 0)
 //! @@APKFET error: WHY                         (exit 1)
 //! ```
@@ -217,7 +217,8 @@ pub fn main(args: &[String]) -> i32 {
         }
         let bytes: u64 = fetched.iter().map(|(_, _, b)| b).sum();
         let names: Vec<&str> = fetched.iter().map(|(n, _, _)| n.as_str()).collect();
-        Ok(format!("@@APKFET fetched: {} files; {} bytes ({}, {})", fetched.len(), bytes, names.join(", "), o.arch))
+        println!("corefp-fetch: {} files; {} bytes ({}, {})", fetched.len(), bytes, names.join(", "), o.arch);
+        Ok(format!("@@APKFET fetched: {} files", fetched.len()))
     };
     match run() {
         Ok(line) => {
