@@ -207,8 +207,7 @@ From named files only, read by the bridge's worker (`HostLoad::read`, `HostLoad:
 `/proc/stat`'s `cpu` line (busy = all ticks less idle and iowait; sys, user + nice, irq + softirq) and its `cpuN`
 count, `/proc/vmstat`'s `pswpin`/`pswpout` (pages swapped in and out per second, as KiB: on the phone that is zram
 compressing and decompressing, much of it the guest's RAM), `/proc/self/stat`'s utime + stime (xnuhost itself, its
-task processes not included), and `power_supply/battery/temp`, `current_now` (as the phone gives it: Samsung's is mA,
-positive while charging) and `status`, with the case and SoC readings this bridge already has. Percentages are of one
+task processes not included), and `power_supply/battery/temp`, `current_now` (normalized to mA, preserving the sign) and `status`, with the case and SoC readings this bridge already has. Percentages are of one
 CPU, as top shows them (all eight busy = 800). A part that cannot be read says `-`. Read only; nothing is written.
 How to read it: high `swap` with high `sys` is the host swapping the guest's RAM (the memory fix is another agent's,
 `ram=` held fixed); `xnuhost` far below `host CPU` is other processes (the display helper, surfaceflinger, KGSL's
@@ -271,5 +270,5 @@ thermalctl top -i 10        # in a session: xnuhost's busiest threads and the bu
 ```
 
 "CPU% phone" is all eight cores (800 = all busy), "xnuhost" its own threads, "session" every process in xnuhost's mount
-namespace (iOS's processes). "battery mA" is `current_now` as the phone gives it: on USB power it is the battery's net
-current, not the phone's draw.
+namespace (iOS's processes). "battery mA" is the battery’s net current, not the phone’s draw on USB power. Like the periodic runtime log, it uses
+the battery bridge’s sticky µA detection or the `ONEIOS_BATTERY_CURRENT_UNIT=u|m` override.

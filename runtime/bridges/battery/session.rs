@@ -41,7 +41,7 @@ impl Options {
             supplies: var("ONEIOS_BATTERY_SUPPLIES"),
             // C's strtoul(text, NULL, 0)
             default_mah: var("ONEIOS_BATTERY_MAH").map_or(0, |t| super::parse_c_prefix(&t) as u32),
-            current_unit: var("ONEIOS_BATTERY_CURRENT_UNIT").and_then(|t| t.chars().next()),
+            current_unit: Units::current_override(),
             ..Options::default()
         }
     }
@@ -184,8 +184,7 @@ impl Battery {
             .map(str::to_owned)
             .collect();
         let poll_ms = if o.poll_ms != 0 { o.poll_ms } else { POLL_MS };
-        let fixed = matches!(o.current_unit, Some('u' | 'm'));
-        let mut units = Units { current_fixed: fixed, current_ua: o.current_unit == Some('u') };
+        let mut units = Units::for_current(o.current_unit);
 
         let mut found = None;
         let want_treble = hw::select(Bridge::Battery, o.backend) == Backend::Treble;

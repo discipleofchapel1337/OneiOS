@@ -517,12 +517,12 @@ fn load() {
     stat_files(1000, 2000, 50000, 100, 500, 400, 700);
     b.put("/sys/class/power_supply/battery/current_now", "1600\n");
     b.put("/sys/class/power_supply/battery/status", "Charging\n");
-    let mut a = HostLoad::read(&b.0);
+    let mut a = HostLoad::read(&b.0, &mut crate::battery::Units::default());
     assert!(a.have_cpu && a.ncpu == 8 && a.user == 1000 && a.system == 2000 && a.idle == 50000 && a.irq == 100);
     assert!(a.have_swap && a.pswpin == 500 && a.pswpout == 400 && a.have_self && a.self_ticks == 700);
     assert!(a.have_current && a.current == 1600 && a.status == "Charging");
     stat_files(1000 + 5010, 2000 + 6780, 50000 + 11850, 100 + 360, 500 + 70350, 400 + 59400, 700 + 4560);
-    let mut later = HostLoad::read(&b.0);
+    let mut later = HostLoad::read(&b.0, &mut crate::battery::Units::default());
     a.ms = 1000;
     later.ms = 31000;
     let raw = Raw { soc_zone: "cpu-1-2-1".into(), ..raw_with(410, 780, 403) };
@@ -551,6 +551,24 @@ fn load() {
     let last = log.lines().into_iter().map(|(_, l)| l).rfind(|l| l.starts_with("thermal: ") && l.contains("host CPU"));
     let last = last.unwrap();
     assert!(last.contains("host CPU ") && last.contains("; case 35.0 C"), "{last}");
+}
+
+#[test]
+fn load_current_reports_ma_with_sticky_units_and_override() {
+    use crate::battery::Units;
+    let b = Base::new("load_current");
+    let mut units = Units::default();
+    let initial = HostLoad::read(&b.0, &mut units);
+    assert!(!initial.have_current);
+    b.put("/sys/class/power_supply/battery/status", "Discharging\n");
+    b.put("/sys/class/power_supply/battery/current_now", "-3410156\n");
+    let under_load = HostLoad::read(&b.0, &mut units);
+    assert!(under_load.have_current);
+    assert!(HostLoad::line(&initial, &under_load, None, 4096).contains("Discharging -3410 mA"));
+    b.put("/sys/class/power_supply/battery/current_now", "-1000\n");
+    assert_eq!(HostLoad::read(&b.0, &mut units).current, -1);
+    assert_eq!(HostLoad::read(&b.0, &mut Units::for_current(Some('m'))).current, -1000);
+    assert_eq!(HostLoad::read(&b.0, &mut Units::for_current(Some('u'))).current, -1);
 }
 
 /// The clocks line from a fake S24 Ultra's cpufreq stats: four policies, two samples 30 s apart.
@@ -727,7 +745,7 @@ fn clocks_read_with_stat_reuses_discovered_policies() {
     b.put("/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq", "2000000\n");
     b.put("/sys/devices/system/cpu/cpufreq/policy0/related_cpus", "0 1\n");
 
-    let (load1, stat1) = HostLoad::read_with_stat(&b.0);
+    let (load1, stat1) = HostLoad::read_with_stat(&b.0, &mut crate::battery::Units::default());
     assert!(load1.have_cpu && load1.ncpu == 2);
     let c1 = Clocks::read_with_stat(&b.0, stat1.as_deref(), None);
     assert_eq!(c1.policies.len(), 1);
@@ -740,7 +758,7 @@ fn clocks_read_with_stat_reuses_discovered_policies() {
     b.put("/proc/stat", "cpu  200 0 100 1700 0 0 0 0\ncpu0 100 0 50 850 0 0 0 0\ncpu1 100 0 50 850 0 0 0 0\n");
     b.put("/sys/devices/system/cpu/cpufreq/policy0/stats/time_in_state", "1000000 150\n2000000 350\n");
 
-    let (_, stat2) = HostLoad::read_with_stat(&b.0);
+    let (_, stat2) = HostLoad::read_with_stat(&b.0, &mut crate::battery::Units::default());
     let mut c2 = Clocks::read_with_stat(&b.0, stat2.as_deref(), Some(&c1));
     c2.ms = c1.ms + 30_000;
     assert_eq!(c2.policies.len(), 1);

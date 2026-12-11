@@ -3,6 +3,7 @@
 //! and the "thermal: N s: host CPU ..." line between two samples.
 
 use super::{deci_text, strtoll, Raw};
+use crate::battery::Units;
 use xh_core::time::monotonic_ms;
 
 /// The "thermal: load" line's period.
@@ -33,7 +34,7 @@ pub struct HostLoad {
     pub pswpout: u64,
     /// utime + stime of root/proc/self/stat
     pub self_ticks: u64,
-    /// current_now as the phone gives it (Samsung: mA; + charging, - discharging)
+    /// current_now normalized to mA, with the sysfs sign preserved
     pub current: i64,
     /// "Charging", "Discharging", "Full", "Not charging", or "" (at most 15 bytes)
     pub status: String,
@@ -59,13 +60,13 @@ pub fn stat_ticks(text: &str) -> Option<u64> {
 }
 
 impl HostLoad {
-    pub fn read(root: &str) -> HostLoad {
-        Self::read_with_stat(root).0
+    pub fn read(root: &str, units: &mut Units) -> HostLoad {
+        Self::read_with_stat(root, units).0
     }
 
     /// Reads [`HostLoad`] and also returns the raw `/proc/stat` text (when read) so [`super::Clocks`] can parse
     /// per-CPU ticks without opening `/proc/stat` a second time.
-    pub(crate) fn read_with_stat(root: &str) -> (HostLoad, Option<String>) {
+    pub(crate) fn read_with_stat(root: &str, units: &mut Units) -> (HostLoad, Option<String>) {
         let mut out = HostLoad { ms: monotonic_ms(), ..HostLoad::default() };
         const MAX: usize = 16383;
         let stat_text = read_text(root, "/proc/stat", MAX);
@@ -104,7 +105,7 @@ impl HostLoad {
         }
         if let Some(v) = read_text(root, "/sys/class/power_supply/battery/current_now", 63).as_deref().and_then(strtoll)
         {
-            out.current = v;
+            out.current = units.current_ma(v);
             out.have_current = true;
         }
         if let Some(text) = read_text(root, "/sys/class/power_supply/battery/status", 63) {

@@ -4594,6 +4594,8 @@ SpringBoard about 70 %. Two new lines say where the heat goes at the next boot, 
 
 - `thermal: 30 s: host CPU ...` (the bridge, every 30 s: the host's busy, sys, user, irq; swap in and out KiB/s;
   xnuhost's own CPU; the battery's temperature, status and current; case and SoC): `runtime/bridges/thermal/README.md`.
+  The periodic line and `thermalctl watch` report signed milliamps using the battery bridge's sticky µA detection.
+  `ONEIOS_BATTERY_CURRENT_UNIT=u` or `=m` overrides that detection.
 - `oneios-cpu-sys: 10 s: ...` after each `oneios-cpu:` line (the gpu archive, `OneiOSAdreno.cpp`): the same busiest
   processes' kernel time. **backboardd's 300 %:** its share in kernel time is its system calls, faults and IOKit calls,
   among them the framebuffer swap. A BGRA frame is presented from the surface's own pages (no copy in the guest; the

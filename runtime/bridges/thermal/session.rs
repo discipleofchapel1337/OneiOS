@@ -7,6 +7,7 @@ use super::{
     TrebleZones,
 };
 use super::{BY_BATTERY, BY_SKIN, BY_SOC, LOAD_MS, POLL_MS, SOC_SAMPLES_MAX, UNKNOWN};
+use crate::battery::Units;
 use crate::hal::{self, Temperature};
 use crate::hw::{self, Backend, Bridge};
 use crate::{br_error, br_info};
@@ -128,6 +129,7 @@ struct Run {
     cap_eff_ms: u64,
     /// The last load sample.
     load: HostLoad,
+    battery_units: Units,
     /// The last clocks sample (the "thermal: N s clocks:" line, with the load line).
     clocks: Clocks,
     hal_failed: bool,
@@ -256,7 +258,7 @@ impl Shared {
         if monotonic_ms().saturating_sub(run.load.ms) < u64::from(self.load_ms) {
             return;
         }
-        let (now, stat_text) = HostLoad::read_with_stat(&self.sensors.root);
+        let (now, stat_text) = HostLoad::read_with_stat(&self.sensors.root, &mut run.battery_units);
         let page = xh_core::sys::page_size();
         br_info!("thermal: {}", HostLoad::line(&run.load, &now, Some(&run.now.raw), page));
         run.load = now;
@@ -409,7 +411,8 @@ impl Thermal {
         };
         let poll_ms = if o.poll_ms != 0 { o.poll_ms } else { POLL_MS };
         let load_ms = if o.load_ms != 0 { o.load_ms } else { LOAD_MS };
-        let (load, stat_text) = HostLoad::read_with_stat(&sensors.root);
+        let mut battery_units = Units::for_current(if o.environment { Units::current_override() } else { None });
+        let (load, stat_text) = HostLoad::read_with_stat(&sensors.root, &mut battery_units);
         let clocks = Clocks::read_with_stat(&sensors.root, stat_text.as_deref(), None);
         let shared = Shared {
             sensors,
@@ -420,7 +423,7 @@ impl Thermal {
             cap_off,
             cap_dwell_ms,
             load_ms,
-            run: Mutex::new(Run { load, clocks, ..empty_run() }),
+            run: Mutex::new(Run { load, battery_units, clocks, ..empty_run() }),
             wake: Condvar::new(),
         };
         let raw = {
@@ -541,6 +544,7 @@ fn empty_run() -> Run {
         cap_eff: 0,
         cap_eff_ms: 0,
         load: HostLoad::default(),
+        battery_units: Units::default(),
         clocks: Clocks::default(),
         hal_failed: false,
         case_from: "unknown",

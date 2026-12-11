@@ -60,6 +60,29 @@ pub struct Units {
     pub current_fixed: bool,
 }
 
+impl Units {
+    pub fn for_current(unit: Option<char>) -> Self {
+        Self { current_fixed: matches!(unit, Some('u' | 'm')), current_ua: unit == Some('u') }
+    }
+
+    pub fn current_override() -> Option<char> {
+        std::env::var("ONEIOS_BATTERY_CURRENT_UNIT").ok().and_then(|v| v.chars().next())
+    }
+
+    /// Convert a sysfs sample to mA without changing its sign. Once a
+    /// microamp sample identifies the unit, retain it for later idle samples.
+    pub fn current_ma(&mut self, current: i64) -> i64 {
+        if !self.current_fixed && current.unsigned_abs() >= CURRENT_UA_MIN as u64 {
+            self.current_ua = true;
+        }
+        if self.current_ua {
+            current / 1000
+        } else {
+            current
+        }
+    }
+}
+
 /// What iOS is told.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sample {
@@ -117,15 +140,12 @@ impl Raw {
 
         out.current_ma = UNKNOWN;
         if let Some(current) = self.current {
-            if !units.current_fixed && current.abs() >= CURRENT_UA_MIN {
-                units.current_ua = true;
-            }
-            let ma = if units.current_ua { current / 1000 } else { current };
+            let ma = units.current_ma(current);
             // The kernel's sign convention differs between drivers: the status says which way it flows.
             let ma = if is_charging {
-                ma.abs()
+                ma.saturating_abs()
             } else if discharging {
-                -ma.abs()
+                -ma.saturating_abs()
             } else {
                 ma
             };
