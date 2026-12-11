@@ -30,6 +30,10 @@ enum { BSP_SEND_FILE = 0xa000, BSP_FILE_STATUS = 0xa001, BSP_CHIP_ID = 0xb001, B
 enum { SVC_PDC = 0x24, PDC_ACTIVATE_CONFIG = 0x27 };
 #define WMS_SEND_ACK 0x37
 #define WMS_ERR_ACK_NOT_SENT 0x54    // the modem already has the acknowledgement of that message
+#define WDS_START_NETWORK_INTERFACE 0x20
+#define WDS_ERR_CALL_FAILED 0x000e   // IMS PDN already held by host imsd
+#define VOICE_DIAL_CALL 0x20
+#define VOICE_ERR_CS_UNSUPPORTED 0x005a // CS voice dial refused on VoNR/IMS-only carriers (ril.cs_svc=0)
 // UIM's card and slot status, which the guest gets without the cards Android has turned off (uim_for_guest).
 enum { SVC_UIM = 11, UIM_GET_CARD_STATUS = 0x2f, UIM_STATUS_CHANGE = 0x32, UIM_GET_SLOT_STATUS = 0x47, UIM_SLOT_STATUS_CHANGE = 0x48 };
 #define MAX_CARDS 4
@@ -648,6 +652,23 @@ static bool ack_already_sent(unsigned service, uint8_t *d, size_t n)
   return true;
 }
 
+// Classify known US VoNR/IMS-only modem responses so logs explain them without forging invalid QMI handles:
+// - VOICE DialCall (0x20) -> 0x005a when ril.cs_svc=0 (no CS voice service; VoNR-only carrier).
+// - WDS StartNetworkInterface (0x20) -> 0x000e when host imsd already holds the IMS PDN.
+static const char *vonr_ims_note(unsigned service, const uint8_t *d, size_t n)
+{
+  qmi_msg m;
+  uint16_t res, err;
+  if (!qmi_parse(d, n, &m) || m.type != QMI_RESPONSE || !qmi_result(&m, &res, &err) || res == 0) return NULL;
+  if (service == QMI_SVC_VOICE && m.msg == VOICE_DIAL_CALL && err == VOICE_ERR_CS_UNSUPPORTED) {
+    return "VOICE DialCall refused 0x005a (no CS voice service / VoNR-only carrier, ril.cs_svc=0)";
+  }
+  if (service == QMI_SVC_WDS && m.msg == WDS_START_NETWORK_INTERFACE && err == WDS_ERR_CALL_FAILED) {
+    return "WDS StartNetworkInterface failed 0x000e (IMS PDN held by host imsd)";
+  }
+  return NULL;
+}
+
 static void modem_packet(qmux_proxy *p, client *c, const uint8_t *d, size_t n)
 {
   qmi_msg m;
@@ -675,6 +696,10 @@ static void modem_packet(qmux_proxy *p, client *c, const uint8_t *d, size_t n)
       const char *note = to == c ? NULL : "shared endpoint";
       if (c->service == SVC_UIM) sdu = uim_for_guest(p, out, sdu);
       if (ack_already_sent(c->service, out, sdu)) note = "already acknowledged by the phone's radio daemon: answered as success";
+      else {
+        const char *vonr = vonr_ims_note(c->service, out, sdu);
+        if (vonr) note = vonr;
+      }
       emit(p, to->service, to->cid, out, sdu, note);
       return;
     }

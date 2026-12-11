@@ -482,7 +482,7 @@ impl Session {
                 && config
                     .host
                     .as_ref()
-                    .is_some_and(|host| matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra"))
+                    .is_some_and(|host| matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra" | "galaxy-s26"))
             {
                 if let Err(why) = eligibility {
                     logi!("cellular: keeping existing network path ({why})");

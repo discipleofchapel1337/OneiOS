@@ -797,6 +797,11 @@ fn native_cellular_host(host: &str, facts: &HostFacts) -> bool {
                 && facts.device == "pa3q"
                 && facts.soc_model.eq_ignore_ascii_case("SM8750")
         }
+        "galaxy-s26" => {
+            facts.model.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"SM-S942"))
+                && facts.device == "m1q"
+                && facts.soc_model.eq_ignore_ascii_case("SM8850")
+        }
         _ => false,
     }
 }
@@ -813,7 +818,7 @@ pub(super) fn native_cellular_host_status(config: &Config) -> Result<(), &'stati
         .as_ref()
         .is_some_and(|host| hw::host_read("", "").is_ok_and(|facts| native_cellular_host(host.0.name, &facts)));
     if !supported_host {
-        return Err("requires a matched SM-S928B or S25 Ultra");
+        return Err("requires a matched SM-S928B, S25 Ultra, or S26 (SM-S942)");
     }
     let android_17 = std::process::Command::new("getprop")
         .arg("ro.build.version.release")
@@ -825,6 +830,15 @@ pub(super) fn native_cellular_host_status(config: &Config) -> Result<(), &'stati
     let framework_running = std::process::Command::new("pidof").arg("system_server").status();
     if !matches!(framework_running, Ok(s) if s.code() == Some(1)) {
         return Err("requires exclusive Takeover with system_server stopped");
+    }
+    if std::process::Command::new("getprop")
+        .arg("ril.cs_svc")
+        .output()
+        .is_ok_and(|r| r.status.success() && String::from_utf8_lossy(&r.stdout).trim() == "0")
+    {
+        logi!(
+            "cellular: VoNR/IMS-only network detected (ril.cs_svc=0): CS voice dial (0x005a) and host-held IMS PDN (0x000e) apply while imsd holds IMS"
+        );
     }
     Ok(())
 }
@@ -1528,6 +1542,17 @@ mod tests {
         facts.soc_model = "SM8750".into();
         assert!(native_cellular_host("galaxy-s25-ultra", &facts));
         assert!(!native_cellular_host("galaxy-s24-ultra", &facts));
+        assert!(!native_cellular_host("galaxy-s26", &facts));
+        facts.model = "SM-S942U1".into();
+        facts.device = "m1q".into();
+        facts.soc_model = "SM8850".into();
+        assert!(native_cellular_host("galaxy-s26", &facts));
+        assert!(!native_cellular_host("galaxy-s25-ultra", &facts));
+        facts.device = "m1s".into();
+        assert!(!native_cellular_host("galaxy-s26", &facts));
+        facts.device = "m1q".into();
+        facts.soc_model = "s5e9965".into();
+        assert!(!native_cellular_host("galaxy-s26", &facts));
         assert!(!native_cellular_host("", &facts));
     }
 
