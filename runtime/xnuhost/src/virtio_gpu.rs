@@ -1150,6 +1150,27 @@ struct Lanes {
     slow_done: u64,
 }
 
+impl Lanes {
+    fn is_idle(&self) -> bool {
+        self.served == self.kicks && self.slow_done == self.slow_queued
+    }
+
+    /// Return the fast lane's claim only when its resource exists or its FIFO cutoff is reached.
+    fn finish_slow(&mut self, created_res: Option<u32>) -> bool {
+        self.slow_done += 1;
+        if !self.fast_wait_active
+            || ((self.fast_wait_res == 0 || created_res != Some(self.fast_wait_res))
+                && self.slow_done < self.fast_wait_before)
+        {
+            return false;
+        }
+        self.fast_wait_active = false;
+        self.fast_wait_res = 0;
+        self.fast_waiting += 1;
+        true
+    }
+}
+
 /// The virtio-gpu device.
 pub struct Gpu {
     width: u32,
@@ -1163,7 +1184,9 @@ pub struct Gpu {
     core: Mutex<Core>,
     lanes: Mutex<Lanes>,
     idle: Condvar,
+    // The slow worker waits for work or a turn; the fast worker waits for one slow dependency.
     slow_cv: Condvar,
+    fast_cv: Condvar,
     /// bumped at every device reset, under the device's lock
     gen: AtomicU64,
     /// set by [`shutdown`] so fast/slow worker threads stop accepting commands, tear down contexts, and exit cleanly
@@ -2411,7 +2434,7 @@ impl Gpu {
         } else {
             l.fast_waiting -= 1;
             if l.fast_waiting == 0 {
-                self.slow_cv.notify_all();
+                self.slow_cv.notify_one();
             }
         }
     }
@@ -2583,16 +2606,12 @@ fn slow_worker(dev: Arc<Virtio<Gpu>>) {
             };
         }
         let mut l = lock(&g.lanes);
-        l.slow_done += 1;
-        if l.fast_wait_active
-            && ((l.fast_wait_res != 0 && created_res == Some(l.fast_wait_res)) || l.slow_done >= l.fast_wait_before)
-        {
-            l.fast_wait_active = false;
-            l.fast_wait_res = 0;
-            l.fast_waiting += 1;
+        if l.finish_slow(created_res) {
+            g.fast_cv.notify_one();
         }
-        g.slow_cv.notify_all();
-        g.idle.notify_all();
+        if l.is_idle() {
+            g.idle.notify_all();
+        }
     }
 }
 
@@ -2643,9 +2662,12 @@ fn worker(dev: Arc<Virtio<Gpu>>) {
             let chain = &iov[..n];
             if peek_hdr(chain).is_some_and(|h| g.slow_lane(&h, chain)) {
                 let mut l = lock(&g.lanes);
+                let was_empty = l.slow.is_empty();
                 l.slow.push_back(SlowJob { head, gen, iov: chain.to_vec() });
                 l.slow_queued += 1;
-                g.slow_cv.notify_all();
+                if was_empty {
+                    g.slow_cv.notify_one();
+                }
                 continue;
             }
             if g.work(head, chain, gen, true, None).is_none() {
@@ -2666,14 +2688,14 @@ fn worker(dev: Arc<Virtio<Gpu>>) {
                         l.fast_wait_before = l.slow_queued;
                         l.fast_waiting -= 1;
                         if l.fast_waiting == 0 {
-                            g.slow_cv.notify_all();
+                            g.slow_cv.notify_one();
                         }
-                        drop(c); // drop `core` before waiting on `slow_cv`
+                        drop(c); // drop `core` before waiting for the slow dependency
                         while l.fast_wait_active {
                             if g.stopping.load(Ordering::Acquire) {
                                 break;
                             }
-                            l = g.slow_cv.wait(l).unwrap_or_else(|e| e.into_inner());
+                            l = g.fast_cv.wait(l).unwrap_or_else(|e| e.into_inner());
                         }
                         if l.fast_wait_active {
                             l.fast_wait_active = false;
@@ -2696,14 +2718,17 @@ fn worker(dev: Arc<Virtio<Gpu>>) {
         g.fast_want(false);
         let mut l = lock(&g.lanes);
         l.served = upto;
-        g.idle.notify_all();
+        if l.is_idle() {
+            g.idle.notify_all();
+        }
     }
     if g.stopping.load(Ordering::Acquire) {
         let _frame_io = g.offload_frames.then(|| lock(&g.frame_io));
         let mut c = lock(&g.core);
         g.teardown(&mut c);
         drop(c);
-        g.slow_cv.notify_all();
+        g.slow_cv.notify_one();
+        g.fast_cv.notify_one();
         g.idle.notify_all();
     }
 }
@@ -2870,6 +2895,7 @@ fn create_in_modes(
         lanes: Mutex::new(Lanes::default()),
         idle: Condvar::new(),
         slow_cv: Condvar::new(),
+        fast_cv: Condvar::new(),
         gen: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
         wake,
@@ -2925,7 +2951,8 @@ pub fn shutdown(dev: &GpuDev) {
         l.slow.clear();
         l.slow_done = l.slow_done.saturating_add(dropped);
     }
-    g.slow_cv.notify_all();
+    g.slow_cv.notify_one();
+    g.fast_cv.notify_one();
     g.idle.notify_all();
     g.wake(false);
     // Do not block shutdown on virtual display I/O. Its worker tears down after returning.
@@ -2936,14 +2963,14 @@ pub fn shutdown(dev: &GpuDev) {
     }
 }
 
-/// Test hook: waits until the 3D device's threads have nothing left to do.
+/// Test hook: waits until the 3D device's workers have drained the queues or shutdown begins.
 pub fn idle(dev: &GpuDev) {
     let g = dev.device();
     if g.b.is_none() {
         return;
     }
     let mut l = lock(&g.lanes);
-    while l.served != l.kicks || l.slow_done != l.slow_queued {
+    while !l.is_idle() && !g.stopping.load(Ordering::Acquire) {
         l = g.idle.wait(l).unwrap_or_else(|e| e.into_inner());
     }
 }

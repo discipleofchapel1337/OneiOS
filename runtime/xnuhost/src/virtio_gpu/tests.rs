@@ -1979,6 +1979,8 @@ fn shutdown_stops_workers_and_tears_down_gpu() {
 
     // Shutdown must call renderer shutdown, destroy ctx 5 BEFORE unreffing blob 10, and stop workers cleanly.
     shutdown(&dev);
+    // Shutdown can leave an unsatisfied wake counter: idle still returns for a stopped device.
+    idle(&dev);
     assert_eq!(fake.st().shutdowns, 1);
     assert_eq!(fake.st().contexts, 0);
     assert_eq!(fake.st().blobs, 0);
@@ -2441,4 +2443,35 @@ fn fence_index_matches_flat_list_across_interleaved_completions() {
         let expected = reference.iter().filter(|p| p.ctx == ctx).map(|p| p.head).collect::<Vec<_>>();
         assert_eq!(retired_heads(&mut fences, ctx, None, 0), expected);
     }
+}
+
+#[test]
+fn slow_completion_signals_only_the_ready_fast_dependency() {
+    let mut lanes = Lanes {
+        kicks: 1,
+        served: 1,
+        slow_queued: 5,
+        fast_wait_active: true,
+        fast_wait_res: 42,
+        fast_wait_before: 4,
+        ..Lanes::default()
+    };
+    assert!(!lanes.finish_slow(Some(41)));
+    assert!(!lanes.finish_slow(None));
+    assert_eq!(lanes.fast_waiting, 0);
+    assert!(!lanes.is_idle());
+    assert!(lanes.finish_slow(Some(42)), "resource releases fast lane before the FIFO cutoff");
+    assert_eq!(lanes.fast_waiting, 1);
+    assert!(!lanes.fast_wait_active);
+    assert!(!lanes.finish_slow(Some(42)), "already released; do not claim a second fast turn");
+    assert!(!lanes.is_idle());
+    assert!(!lanes.finish_slow(None));
+    assert!(lanes.is_idle());
+
+    let mut lanes =
+        Lanes { slow_queued: 3, fast_wait_active: true, fast_wait_res: 42, fast_wait_before: 2, ..Lanes::default() };
+    assert!(!lanes.finish_slow(None));
+    assert!(lanes.finish_slow(None), "an uncreated resource falls back to the FIFO cutoff");
+    assert_eq!(lanes.fast_waiting, 1);
+    assert!(!lanes.is_idle(), "later slow jobs need not finish before resuming fast work");
 }

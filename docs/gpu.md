@@ -527,7 +527,11 @@ wait for several blobs. A fast-lane command that names a resource the
 slow lane has not made yet (an app's surface the render server attaches, the unref of an app's blob) waits for the slow
 lane's commands that came before it and runs again. The count of those commands is read only then, under the lock that wait takes (2026-11-28, from YMGPwcca/OneiOS
 `8be9ec18`: only the queue's thread queues slow-lane commands, so it is the count at the command's place), not before
-every fast command: a lock and unlock fewer per command. A device reset drops the slow lane's chains of the old queue. Test:
+every fast command: a lock and unlock fewer per command. The slow worker has a separate wakeup for new work and for
+its turn. The fast worker is signaled only when the particular resource was created or its FIFO cutoff was reached,
+instead of waking and reacquiring the lane lock after every slow completion. This applies the targeted-wakeup idea
+from [iDroid #110](https://github.com/tiann/iDroid/pull/110) to OneiOS's own dependency wait. Shutdown wakes both lanes.
+The fence retirement order does not change. A device reset drops the slow lane's chains of the old queue. Test:
 `test_virtio_gpu3d` (now `three_d`; all its contexts are the slow lane's now, and one case holds two of an app's blobs: the render
 server's submission is answered before both, or right after the first when the slow lane had started it, never after
 the second; 8 runs green with every core of the PC busy, where the old one-blob check failed 2 of 3: it asked for the
