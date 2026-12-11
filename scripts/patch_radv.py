@@ -34,6 +34,20 @@ patch_file(
 #endif""",
 )
 
+patch_file(
+    "out/radv-ios/mesa/src/amd/common/virtio/amdgpu_virtio_bo.c",
+    '#include "amdgpu_virtio_private.h"',
+    '#include "amdgpu_virtio_private.h"\n#ifdef HAVE_VDRM_DARWIN\n#include "virtio/vdrm/vdrm_darwin.h"\n#endif',
+)
+
+h_bo = Path("out/radv-ios/mesa/src/amd/common/virtio/amdgpu_virtio.h")
+h_txt = h_bo.read_text()
+assert "#endif" in h_txt
+idx = h_txt.rfind("#endif")
+proto = "\n#ifdef HAVE_VDRM_DARWIN\nint amdvgpu_create_bo_from_user_mem(amdvgpu_device_handle dev, void *cpu, uint64_t size, amdvgpu_bo_handle *bo);\n#endif\n"
+h_bo.write_text(h_txt[:idx] + proto + h_txt[idx:])
+print("patched amdgpu_virtio.h")
+
 append_bo = """
 #ifdef HAVE_VDRM_DARWIN
 int amdvgpu_create_bo_from_user_mem(amdvgpu_device_handle dev, void *cpu, uint64_t size, amdvgpu_bo_handle *bo)
