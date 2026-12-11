@@ -394,55 +394,62 @@ works whatever xnuhost is doing, as long as xnuhost does not grab that device.
 
 ## 6a. USB and adb during a session
 
-**The rule: adb over USB works for the whole session, across unplug and replug, and the return leaves the USB
-gadget as One UI had it.** It is the fork's to keep (fork branch `fix-usb-adb`, akshaynexus/OneOS PR #1, **not merged yet**, 2026-11-13; its `docs/oneios.md`, "USB and
-adb during a session"); xnuhost only reads and logs it (`docs/booter.md` 2.9a).
+**The rule: adb over USB works for the whole session, across unplug and replug (including switching unplugged and
+plugging into a PC later during iOS), and the return leaves the USB gadget and a fresh `adbd` ready in One UI (both
+plugged and unplugged).** It is the session scripts' to keep (`runtime/scripts/oneios_switch.sh`,
+`runtime/scripts/oneios_return.sh`); xnuhost only reads and logs it (`docs/booter.md` 2.9a).
 
-**Today the fork only records and logs (the repairs are off by default):** until a phone session has shown them right,
-the USB watcher and the return write nothing and log each repair they would make. A session turns them on with the
-file `usb-repair` in the stage at the switch (`su -c 'touch /data/local/tmp/oneios/usb-repair'`; recorded as
-`repair=1` in `control/base/usb`). So by default a session is as before for USB.
+**USB repairs are on by default** (recorded as `repair=1` in `control/base/usb`). To opt out for diagnostics or
+rollback (log-only dry-run mode, writing nothing), create `/data/local/tmp/oneios/usb-repair.off` or set
+`ONEIOS_USB_REPAIR=0`.
 
-Why the fork has to: the USB gadget's functions are set by One UI's framework (UsbDeviceManager in system_server,
+Why the scripts have to: the USB gadget's functions are set by One UI's framework (UsbDeviceManager in system_server,
 through the USB gadget HAL or init's `sys.usb.config` triggers of `init.usb.configfs.rc`), on every plug-in and
 unplug. The switch stops system_server, so from then on nobody re-arms the gadget: whatever unbinds it or drops
-adb from it during the session stays. adbd and the UDC binding themselves outlive the framework (this morning's
-session, 2026-11-13 at c1223f8, kept USB adb from before the switch to after the return with the cable in).
+adb from it during the session stays.
 
-What the fork does (`oneios_switch.sh`, `oneios_return.sh`):
+What the scripts do (`runtime/scripts/oneios_switch.sh`, `runtime/scripts/oneios_return.sh`):
 
 1. **At the switch's baseline** (One UI whole) it records `control/base/usb`: `sys.usb.config`, `sys.usb.state`,
    `persist.sys.usb.config`, `sys.usb.controller`, `sys.usb.configfs`, `init.svc.adbd`, the gadget's UDC file
-   (`/config/usb_gadget/g1/UDC`) and whether USB debugging is on (adb in `sys.usb.config` or
-   `persist.sys.usb.config`, or `settings get global adb_enabled` = 1). `switch.log`: `USB of One UI: ...`.
+   (`/config/usb_gadget/g1/UDC`), whether USB debugging is on (adb in `sys.usb.config` or
+   `persist.sys.usb.config`, or `settings get global adb_enabled` = 1), and `repair=1` (or `0` when opted out via
+   `usb-repair.off` / `ONEIOS_USB_REPAIR=0`). `switch.log`: `USB of One UI: ...`.
 2. **After the framework's stop**, with USB debugging on, a USB watcher (`oneios_switch.sh --usb-watch`, a shell loop
    in init's namespace and the root cgroup, never in xnuhost's; not a realtime thread; `control/usb.log`) reads the
-   gadget every 3 s and logs it when it changed, and makes at most one repair every 21 s, each only back to One UI's
-   own value: adbd not running (`ctl.start adbd`); adb gone from `sys.usb.config` (One UI's config again); the UDC
-   file empty while One UI had it bound (One UI's controller written into it); a cable in (`/sys/class/power_supply/usb/online`
-   = 1) for 15 s with `/sys/class/udc/<sys.usb.controller>/state` still `not attached`, `attached` or `powered`
-   (`sys.usb.config none`, then One UI's, as OneOS's adb watchdog of the Android sessions does; twice per plug-in at
-   most, so a charger that never enumerates is left alone). With USB debugging off it does nothing.
+   cable every 3 s (`/sys/class/power_supply/usb/online > 0`, or `/sys/class/power_supply/ac/online > 0` for USB-C PD
+   host ports on Samsung `sec-battery`) and logs the full gadget state when the cable changes or every 30 s when
+   different. Unplugged puts it offline immediately (zero writes while unplugged); two consecutive online samples are
+   required to come online (so a single-sample VBUS bounce never triggers writes or resets the re-arm budget). Online,
+   at most one repair every 21 s, each only back to One UI's own values: adb gone from `sys.usb.config` (One UI's
+   config again); `adbd` not running (`ctl.start adbd`); the UDC file empty (One UI's `sys.usb.controller` written into
+   it even when the switch happened unplugged with an empty UDC, falling through immediately to a `none` -> config
+   re-arm if the kernel rejects the write); online for 15 s with `sys.usb.state` missing `adb`,
+   `/sys/class/udc/<sys.usb.controller>/state` still `not attached`, `attached` or `powered`, or `sys.usb.configfs=1`
+   with `sys.usb.ffs.ready != 1` (`sys.usb.config none`, then One UI's config, then writing the UDC if still empty;
+   twice per debounced plug-in at most, so a wall charger that never enumerates is left alone). With USB debugging off
+   it does nothing.
 3. **At the return** the watcher ends in step 1 (`control/usb-watch.off`, then its pid; it also ends on the state
-   `returning`), and in step 4, before One UI's zygote starts, `sys.usb.config` (with its triggers), adbd and the UDC
-   file go back to the record where they differ (`return.log`: `usb: before the restore: ...`, `usb: after the
-   restore: ...`). Logged only; never a reason for the failsafe. **adb over USB is not back with it**: One UI's own
-   framework sets the gadget up again when it starts (at UsbDeviceManager's start without adb, at boot completed with
-   it), around the session's old adbd, which from then on serves nothing while every property looks right
-   (S24 Ultra, 2026-12-04: no USB transport in `adb devices` until USB debugging was toggled). So last in the return,
-   after user 0 is unlocked and One UI's framework is up, adb is re-armed by init's own triggers, as a USB-debugging
-   toggle does: `sys.usb.config none`, then One UI's config again (init stops adbd, starts it and binds the gadget).
-   Only with adb in that config and the cable in. `return.log`: `usb: before the re-arm: ...`, `usb: re-arm (boot
-   completed yes): sys.usb.config none, then ...`, `usb: after the re-arm: ...`, each with what the gadget really is
-   (the config's function links, `ffs.adb` among them or not, the configuration string, adbd's pid). The fork's
-   `docs/oneios.md`, "USB and adb during a session", has the evidence. Not run on a phone yet: the proof lines of the
-   next return are `usb: after the re-arm: ... links '... f3=ffs.adb ...' (ffs.adb yes) ... adbd running pid <a new pid>`
-   and the USB serial in `adb devices` with no toggle.
+   `returning`), and in step 4, before One UI's zygote starts, `usb_restore` puts `sys.usb.config` (with its triggers),
+   `adbd` and the UDC file back where they differ from the record (`return.log`: `usb: before the restore: ...`,
+   `usb: after the restore: ...`). Logged only; never a reason for the failsafe. **adb over USB is not back with
+   `usb_restore` alone**: One UI's own framework sets the gadget up again when it starts (at UsbDeviceManager's start
+   without adb, at boot completed with it), around the session's old `adbd`, which from then on serves nothing while
+   every property looks right (S24 Ultra, 2026-12-04: no USB transport in `adb devices` until USB debugging was
+   toggled). So last in the return (Gate C, after user 0 is unlocked and its 20 s), `usb_rearm` waits briefly for
+   `service check usb` and for `sys.usb.config` to settle (falling back to One UI's saved adb config from
+   `control/base/usb` if `UsbDeviceManager` left `adb` out while USB debugging is on), and re-arms `adbd` and the
+   gadget **both plugged and unplugged** via `sys.usb.config none` (waiting for `sys.usb.state=none` and `adbd`
+   stopped, with a `ctl.stop adbd` fallback for HAL-managed devices), then One UI's config again (waiting for
+   `sys.usb.state`, `sys.usb.ffs.ready=1`, and `adbd` running, with `ctl.start adbd` and UDC write fallbacks).
+   Re-arming even while unplugged replaces the stale `adbd` PID before the user plugs in later. `return.log`:
+   `usb: before the re-arm: ...; links ...`, `usb: re-arm (cable in|out, adbd pid ...): sys.usb.config none, then ...`,
+   `usb: after the re-arm: ...; links ...`. Logged only; never a reason for the failsafe.
 
 Only properties and named files: the UDC by the name in `sys.usb.controller`, never a listing of `/sys/class/udc`,
 the gadget or `/sys/class/power_supply`. Nothing persist is written, nothing under `/sys/power`, no reboot, no input
-device. The stand-in phone checks all three (`tools/oneios-tool/tests/phone/usb.sh`, from `run.sh`, against the
-fork's own scripts; skipped, with a line, against a fork checkout that has no `--usb-watch` yet). **Not run on the phone yet.**
+device. The stand-in phone checks all three (`tools/oneios-tool/tests/phone/usb.sh`, from `run.sh`, against
+`runtime/scripts/oneios_switch.sh` and `runtime/scripts/oneios_return.sh`).
 
 What was found about the fault of 2026-11-13 (the Mac saw no USB device during the session at c2d281a): see the fork's
 PR and `docs/oneios.md` there. In short: nothing of xnuhost or the bridges opens anything of USB, the gadget,

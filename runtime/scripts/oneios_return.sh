@@ -244,7 +244,20 @@ usb_name() { case "$1" in ''|.|..|*/*|*[!A-Za-z0-9._:-]*) echo "" ;; *) echo "$1
 usb_now() {
     _uc=$(usb_name "$(getprop sys.usb.controller)")
     _us=""; [ -z "$_uc" ] || _us=$(usb_read "$T/sys/class/udc/$_uc/state")
-    echo "state $(getprop sys.usb.state), config $(getprop sys.usb.config), UDC ${_uc:-?} ${_us:-?}; bound '$(usb_read "$UDC_FILE")', adbd $(getprop init.svc.adbd), ffs.ready $(getprop sys.usb.ffs.ready), cable $(usb_read "$T/sys/class/power_supply/usb/online")"
+    _uo=$(usb_read "$T/sys/class/power_supply/usb/online")
+    _ao=""
+    case "$_uo" in ''|0|*[!0-9]*)
+        _ao=$(usb_read "$T/sys/class/power_supply/ac/online")
+        case "$_ao" in ''|0|*[!0-9]*) _ao="" ;; *) _ao=" (ac $_ao)" ;; esac ;;
+    esac
+    echo "state $(getprop sys.usb.state), config $(getprop sys.usb.config), UDC ${_uc:-?} ${_us:-?}; bound '$(usb_read "$UDC_FILE")', adbd $(getprop init.svc.adbd), ffs.ready $(getprop sys.usb.ffs.ready), cable ${_uo}${_ao}"
+}
+usb_cable_online() {
+    _u=$(usb_read "$T/sys/class/power_supply/usb/online")
+    case "$_u" in ''|0|*[!0-9]*) ;; *) echo 1; return 0 ;; esac
+    _a=$(usb_read "$T/sys/class/power_supply/ac/online")
+    case "$_a" in ''|0|*[!0-9]*) ;; *) echo 1; return 0 ;; esac
+    echo 0
 }
 usb_restore() {
     U="$BASE/usb"
@@ -254,9 +267,9 @@ usb_restore() {
     ubound=$(sed -n 's/^udc=//p' "$U" | head -n 1)
     uadbd=$(sed -n 's/^adbd=//p' "$U" | head -n 1)
     say "usb: before the restore: $(usb_now)"
-    # Only with the repairs on (the switch recorded repair=1: $S/usb-repair); off, by default, logged only.
-    if [ "$(sed -n 's/^repair=//p' "$U" | head -n 1)" != 1 ]; then
-        say "usb: repairs are off (no $S/usb-repair at the switch): nothing put back; One UI's were config '$ucfg', adbd '$uadbd', UDC '$ubound'"
+    # Repairs are on by default (opt out with $S/usb-repair.off or ONEIOS_USB_REPAIR=0, recorded as repair=0).
+    if [ "$(sed -n 's/^repair=//p' "$U" | head -n 1)" = 0 ] || [ -e "$S/usb-repair.off" ] || [ "${ONEIOS_USB_REPAIR:-}" = 0 ]; then
+        say "usb: repairs are off ($S/usb-repair.off or ONEIOS_USB_REPAIR=0): nothing put back; One UI's were config '$ucfg', adbd '$uadbd', UDC '$ubound'"
         return 0
     fi
     cur=$(getprop sys.usb.config)
@@ -315,29 +328,93 @@ usb_look() {
 # ffs.ready 0), then the config again (init: adbd started, the gadget bound),
 # and that works (the owner's 08:06:38 toggle, in the phone's kernel log).
 # The step-4 restore above runs before the zygote, so the framework's own
-# start comes after it; this runs after that start. Only One UI's own values
-# (its USB config as the framework left it, and none, which a config change
-# on this phone goes through); never while unplugged; logged only, never a
-# reason for the failsafe.
+# start comes after it; this runs after that start, both plugged and unplugged
+# (system_server's restart unlinks and relinks ffs.adb under the old adbd even
+# while unplugged, so skipping unplugged leaves adbd wedged for the next plug-in).
+# Only One UI's own values (its USB config as the framework left it, or saved
+# in control/base/usb when UsbDeviceManager dropped adb during restart, and
+# none, which a config change on this phone goes through); logged only, never
+# a reason for the failsafe.
 usb_has_adb() { case ",$1," in *,adb,*) return 0 ;; esac; return 1; }
 usb_rearm() {
+    U="$BASE/usb"
+    if { [ -f "$U" ] && [ "$(sed -n 's/^repair=//p' "$U" | head -n 1)" = 0 ]; } || [ -e "$S/usb-repair.off" ] || [ "${ONEIOS_USB_REPAIR:-}" = 0 ]; then
+        say "usb: re-arm: repairs are off ($S/usb-repair.off or ONEIOS_USB_REPAIR=0): nothing done"
+        return 0
+    fi
+    # Wait briefly for UsbService to register in servicemanager (sys.boot_completed
+    # stays 1 across an in-place return, so checking it alone returns immediately).
+    if [ -z "$T" ] || [ -x "$T/bin/service" ]; then
+        if command -v service >/dev/null 2>&1; then
+            wait_found usb 5 || true
+        fi
+    fi
     cur=$(getprop sys.usb.config)
-    usb_has_adb "$cur" || { say "usb: re-arm: adb is not in One UI's USB config now ('$cur'): nothing done"; return 0; }
-    cable=$(usb_read "$T/sys/class/power_supply/usb/online")
-    [ "$cable" = 1 ] || { say "usb: re-arm: the cable is '${cable:-unreadable}': not re-armed unplugged ($(usb_now))"; return 0; }
+    want=""
+    if usb_has_adb "$cur"; then
+        want=$cur
+    else
+        want_adb=0
+        [ -f "$U" ] && [ "$(sed -n 's/^adb=//p' "$U" | head -n 1)" = 1 ] && want_adb=1
+        usb_has_adb "$(getprop persist.sys.usb.config)" && want_adb=1
+        _ae=""
+        if { [ -z "$T" ] || [ -x "$T/bin/settings" ]; } && command -v settings >/dev/null 2>&1; then
+            _ae=$(settings get global adb_enabled 2>/dev/null)
+        fi
+        case "$_ae" in
+            1) want_adb=1 ;;
+            0) want_adb=0 ;;
+        esac
+        if [ "$want_adb" != 1 ]; then
+            say "usb: re-arm: adb is not in One UI's USB config now ('$cur') and USB debugging is off: nothing done"
+            return 0
+        fi
+        # Wait up to 5 s for UsbDeviceManager to finish its sec_charging -> sec_charging,adb transition.
+        n=0
+        while [ $n -lt 25 ]; do
+            cur=$(getprop sys.usb.config)
+            usb_has_adb "$cur" && { want=$cur; break; }
+            sleep 0.2; n=$((n + 1))
+        done
+        if [ -z "$want" ]; then
+            if [ -f "$U" ]; then
+                _bc=$(sed -n 's/^config=//p' "$U" | head -n 1)
+                usb_has_adb "$_bc" && want=$_bc
+                [ -n "$want" ] || { _bp=$(sed -n 's/^persist=//p' "$U" | head -n 1); usb_has_adb "$_bp" && want=$_bp; }
+            fi
+            [ -n "$want" ] || { _lp=$(getprop persist.sys.usb.config); usb_has_adb "$_lp" && want=$_lp; }
+            [ -n "$want" ] || want=adb
+            say "usb: re-arm: sys.usb.config is '$cur' (no adb), falling back to One UI's '$want'"
+        fi
+    fi
+    cable=$(usb_cable_online)
     say "usb: before the re-arm: $(usb_now); $(usb_look)"
-    # The framework sets the gadget up again at boot completed: after that, never before it.
-    n=0
-    while [ $n -lt 50 ] && [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 0.2; n=$((n + 1)); done
-    bc=$(getprop sys.boot_completed); [ "$bc" != 1 ] || bc=yes
-    [ "$bc" = yes ] || bc="no ('${bc:-empty}')"
-    say "usb: re-arm (boot completed $bc): sys.usb.config none, then $cur, as a USB-debugging toggle does: init stops adbd and binds the gadget again"
+    old_pid=$(getprop init.svc_debug_pid.adbd)
+    say "usb: re-arm (cable $([ "$cable" = 1 ] && echo in || echo out), adbd pid ${old_pid:-?}): sys.usb.config none, then $want, as a USB-debugging toggle does: init stops adbd and binds the gadget again"
     setprop sys.usb.config none
     n=0
-    while [ $n -lt 15 ] && [ "$(getprop sys.usb.state)" != none ]; do sleep 0.2; n=$((n + 1)); done
-    setprop sys.usb.config "$cur"
+    while [ $n -lt 15 ] && { [ "$(getprop sys.usb.state)" != none ] || [ "$(getprop init.svc.adbd)" = running ]; }; do sleep 0.2; n=$((n + 1)); done
+    if [ "$(getprop init.svc.adbd)" = running ]; then
+        setprop ctl.stop adbd
+        n=0
+        while [ $n -lt 10 ] && [ "$(getprop init.svc.adbd)" = running ]; do sleep 0.2; n=$((n + 1)); done
+    fi
+    setprop sys.usb.config "$want"
     n=0
-    while [ $n -lt 30 ] && { [ "$(getprop sys.usb.state)" != "$cur" ] || [ "$(getprop sys.usb.ffs.ready)" != 1 ]; }; do sleep 0.2; n=$((n + 1)); done
+    while [ $n -lt 30 ] && { [ "$(getprop sys.usb.state)" != "$want" ] || [ "$(getprop sys.usb.ffs.ready)" != 1 ] || [ "$(getprop init.svc.adbd)" != running ]; }; do sleep 0.2; n=$((n + 1)); done
+    if [ "$(getprop init.svc.adbd)" != running ]; then
+        setprop ctl.start adbd
+        n=0
+        while [ $n -lt 15 ] && { [ "$(getprop init.svc.adbd)" != running ] || [ "$(getprop sys.usb.ffs.ready)" != 1 ]; }; do sleep 0.2; n=$((n + 1)); done
+    fi
+    uctl=$(usb_name "$(getprop sys.usb.controller)")
+    if [ -n "$uctl" ] && [ "$(getprop sys.usb.ffs.ready)" = 1 ]; then
+        b=$(usb_read "$UDC_FILE")
+        if [ -z "$b" ] || [ "$b" = none ]; then
+            if echo "$uctl" 2>/dev/null > "$UDC_FILE"; then say "usb: re-arm: UDC $uctl written"
+            else say "usb: re-arm: UDC $uctl could not be written (logged only)"; fi
+        fi
+    fi
     say "usb: after the re-arm: $(usb_now); $(usb_look)"
     return 0
 }
