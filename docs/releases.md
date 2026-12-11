@@ -781,6 +781,20 @@ corecrypto symbols, releasable):
   `xnu.macho` `aeded70e…` (25,175,976 B), collection `4e106532…` (`audit: 2709 paired, 82 functions on the stub, 7 data unpaired; 0 failures`,
   `stubs: 666 good, 0 bad`), archive SHA-256 `f0bf414affe4995829cec122cc59548bd374a71d3320160a25283814c51298d2`. **Host-tested / prelink-audited only (not phone-booted).**
 
+The **release kernels of main `1e0831cc`** (2026-12-11; **uploaded and pinned** from the build laptop for `v0.1.79`;
+both lines of `kernel/release-kernel.txt` replaced): PR #241's parallel DRM tile hashing + active-motion bypass,
+`24B156` `gpsd` SIGABRT-loop suppression on matched S24/S25 Ultras, and the FairPlay relay served through the
+Protobox-allowed `FairPlayIOKitUserClient` class ([PR #241](https://github.com/akshaynexus/OneiOS/pull/241),
+[`1e0831cc`](https://github.com/akshaynexus/OneiOS/commit/1e0831cc)). Built with
+`oneios-tool build kernel --profile 24B156|24A446 --out rel-20261211-v0179 --crypto original` (217 patches, 0 source
+corecrypto symbols, releasable):
+- `24B156` (default): [`kernel-xnu-12377.121.6-ios-27.2.1-24B156-529782de4370`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.2.1-24B156-529782de4370),
+  `xnu.macho` `7c67a0b9…` (25,180,264 B), collection `9591878f…` (`audit: 2708 paired, 82 functions on the stub, 8 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `c4e8b04554f14724e15ea5ae27c64e5b93424fe21ded4166726c2ac40f97d74b`. **Host-tested / prelink-audited only (not phone-booted).**
+- `24A446`: [`kernel-xnu-12377.121.6-ios-27.0.1-24A446-0fe44627f0ba`](https://github.com/akshaynexus/OneiOS/releases/tag/kernel-xnu-12377.121.6-ios-27.0.1-24A446-0fe44627f0ba),
+  `xnu.macho` `e77ca292…` (25,180,264 B), collection `c5f87342…` (`audit: 2709 paired, 82 functions on the stub, 7 data unpaired; 0 failures`,
+  `stubs: 666 good, 0 bad`), archive SHA-256 `c424144d41b408437443ee52be5a874181d661c133e29246cb6ad478cddb4f80`. **Host-tested / prelink-audited only (not phone-booted).**
+
 The **release kernels of main `e02dcd50`** (2026-12-11; **uploaded and pinned** from the build laptop for `v0.1.78`;
 both lines of `kernel/release-kernel.txt` replaced): bring the 256-entry virtio-net RX/TX rings, mid-loop 32-frame RX
 refill, NAPI `VIRTQ_AVAIL_F_NO_INTERRUPT` suppression, normal-priority `droidvm_net_worker`, and batched
