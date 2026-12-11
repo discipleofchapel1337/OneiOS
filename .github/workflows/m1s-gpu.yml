@@ -72,8 +72,8 @@ jobs:
           [built-in options]
           c_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
           cpp_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
-          c_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
-          cpp_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          c_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld', '-Wl,-undefined,dynamic_lookup', '-Wl,-install_name,@loader_path/libvulkan_freedreno.dylib']
+          cpp_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld', '-Wl,-undefined,dynamic_lookup', '-Wl,-install_name,@loader_path/libvulkan_freedreno.dylib']
           CROSS
           meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
             --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \

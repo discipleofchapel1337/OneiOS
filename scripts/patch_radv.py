@@ -120,3 +120,9 @@ drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
    return 1;
 }""",
 )
+
+patch_file(
+    "out/radv-ios/mesa/src/vulkan/util/vk_entrypoints_gen.py",
+    "#define VK_ENTRY_WEAK __attribute__ ((weak))",
+    "#ifdef __APPLE__\n#define VK_ENTRY_WEAK __attribute__ ((weak_import))\n#else\n#define VK_ENTRY_WEAK __attribute__ ((weak))\n#endif",
+)
