@@ -70,8 +70,8 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
-          cpp_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
+          c_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          cpp_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
           c_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
           cpp_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
           CROSS
