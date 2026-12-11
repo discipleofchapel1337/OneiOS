@@ -23,7 +23,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             clang-19 lld-19 llvm-19 ninja-build bison flex glslang-tools \
-            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config libblocksruntime-dev libdispatch-dev uuid-dev libssl-dev cmake
+            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config libblocksruntime-dev uuid-dev libssl-dev cmake
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
           pip install --break-system-packages meson mako pyyaml packaging
@@ -39,8 +39,29 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
-          if [ ! -x out/ios-toolchain/cctools/bin/ld ] || [ ! -x out/ios-toolchain/cctools/bin/codesign_allocate ]; then
-            scripts/setup/ios-toolchain.sh --ld
+          PREFIX="${{ github.workspace }}/out/ios-toolchain"
+          if [ ! -x "$PREFIX/cctools/bin/ld" ] || [ ! -x "$PREFIX/cctools/bin/codesign_allocate" ]; then
+            mkdir -p "$PREFIX/src"
+            if [ ! -f "$PREFIX/lib/libtapi.so" ]; then
+              git init -q "$PREFIX/src/apple-libtapi"
+              git -C "$PREFIX/src/apple-libtapi" fetch -q --depth 1 https://github.com/tpoechtrager/apple-libtapi.git 2a5705470a92691520fa2ff589482ea6c4039740
+              git -C "$PREFIX/src/apple-libtapi" checkout -q FETCH_HEAD
+              (cd "$PREFIX/src/apple-libtapi" && INSTALLPREFIX="$PREFIX" JOBS=4 CC=clang CXX=clang++ ./build.sh && INSTALLPREFIX="$PREFIX" ./install.sh)
+            fi
+            rm -rf "$PREFIX/src/cctools-port"
+            git init -q "$PREFIX/src/cctools-port"
+            git -C "$PREFIX/src/cctools-port" fetch -q --depth 1 https://github.com/tpoechtrager/cctools-port.git 3e694ee7393af2a4ce8bd6e7dae28fe37450aa87
+            git -C "$PREFIX/src/cctools-port" checkout -q FETCH_HEAD
+            cd "$PREFIX/src/cctools-port/cctools"
+            sed -i 's/.*Required library lib.*/echo skipping/' configure
+            ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
+              CC=clang CXX=clang++ LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
+              ./configure --prefix="$PREFIX/cctools" --with-libtapi="$PREFIX"
+            make -j4 && make install
+            for f in "$PREFIX"/cctools/bin/*; do
+              patchelf --print-rpath "$f" >/dev/null 2>&1 && patchelf --set-rpath '$ORIGIN/../../lib' "$f" || true
+            done
+            "$PREFIX/cctools/bin/ld" -v 2>&1 | grep -q 'TAPI support'
           fi
       - name: Fetch mesa-droidvm and iPhoneOS16.5.sdk
         run: |
