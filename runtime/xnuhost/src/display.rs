@@ -653,24 +653,41 @@ struct Drm {
 }
 
 impl Drm {
-    /// Buffer b as a frame of the guest frame's size (`f`'s width and height) and B,G,R,X pixels, centred where the
-    /// mode is larger; None when the frame does not fit the mode.
-    fn view(&self, f: &Frame, b: usize) -> Option<Frame> {
-        if f.width > self.w || f.height > self.h || b >= self.bufs.len() {
-            return None;
-        }
-        let (ox, oy) = drm_center_offset(self.w, self.h, f.width, f.height);
-        let off = oy as usize * self.stride as usize + ox as usize * 4;
-        let len = self.stride as usize * self.h as usize - off;
-        // SAFETY: the dumb buffer is mapped for the process's life (stride * h bytes); off lies inside it.
-        let p = NonNull::new(unsafe { self.bufs[b].map.add(off) })?;
-        // SAFETY: as above; writers are serialized by Display::drm_write and write only a buffer the chain gave them.
-        Some(unsafe { Frame::new(p, len, f.width, f.height, self.stride, pixels::BGRX8) })
+    fn needs_fit(&self, f: &Frame) -> bool {
+        f.width > self.w || f.height > self.h
     }
 
-    /// The whole guest frame, as a rectangle.
+    fn view_size(&self, f: &Frame) -> (u32, u32) {
+        if self.needs_fit(f) {
+            (self.w, self.h)
+        } else {
+            (f.width, f.height)
+        }
+    }
+
+    /// B,G,R,X pixels, centred when a guest frame fits. For oversized guests
+    /// the caller must fit the frame into this whole-panel view.
+    fn view(&self, f: &Frame, b: usize) -> Option<Frame> {
+        let buf = self.bufs.get(b)?;
+        let (width, height) = self.view_size(f);
+        if width == 0 || height == 0 || u64::from(width) * 4 > u64::from(self.stride) {
+            return None;
+        }
+        let (ox, oy) = drm_center_offset(self.w, self.h, width, height);
+        let off = oy as usize * self.stride as usize + ox as usize * 4;
+        let span = (height as usize - 1).checked_mul(self.stride as usize)?.checked_add(width as usize * 4)?;
+        if off.checked_add(span)? > usize::try_from(buf.len).ok()? {
+            return None;
+        }
+        // SAFETY: off and span fit the live dumb buffer mapping.
+        let p = NonNull::new(unsafe { buf.map.add(off) })?;
+        // SAFETY: drm_write serializes writers and the chain assigns an available buffer.
+        Some(unsafe { Frame::new(p, span, width, height, self.stride, pixels::BGRX8) })
+    }
+
     fn full(&self, f: &Frame) -> Rect {
-        (0, 0, f.width.min(self.w), f.height.min(self.h))
+        let (w, h) = self.view_size(f);
+        (0, 0, w, h)
     }
 }
 
@@ -715,6 +732,9 @@ struct Display {
     /// display-ack=send: direct frames are answered at the send (docs/switches.md; config.rs "display-ack")
     ack_send: bool,
     drm_gpu_blit: bool,
+    drm_fit: bool,
+    /// Retain row/column buffers across fitted frames; only used under drm_write.
+    drm_fit_state: Mutex<FitState>,
     runtime: String,
     /// True once a connected SHM display helper disconnected (EOF/EPIPE/ECONNRESET) or `close()` ran, until another
     /// helper connects (`helper_attach`): tells `gpu3d_kgsl` not to keep boosting the GPU/vCPUs while headless.
@@ -864,7 +884,9 @@ pub fn set_ram(fd: RawFd, phys: u64, size: u64) {
 pub fn direct() -> bool {
     DISPLAY.get().is_some_and(|d| {
         if d.drm.is_some() {
-            return true; // the DRM copy thread (drm_post)
+            // Fitted DRM redraws the whole panel from the guest shadow. Bypassing
+            // that shadow would let a later partial change bring back old pixels.
+            return !d.drm_fit;
         }
         let c = client(d);
         d.backend == DisplayBackend::Shm && c.fd.is_some() && c.direct && c.memory
@@ -3748,8 +3770,8 @@ fn drm_frame_locked(
     drm.chain.damage_many(damage.rects());
     if drm.present == Present::Dirty {
         let front = drm.chain.front;
-        let r = clip_set(&d.frame, std::mem::take(&mut drm.chain.stale[front]));
         let Some(view) = drm.view(&d.frame, front) else { return false };
+        let r = clip_set(&view, std::mem::take(&mut drm.chain.stale[front]));
         let ok = write_set(&view, r, &mut |view, rect| write(view, rect, None));
         if ok {
             for &rect in r.rects() {
@@ -3809,7 +3831,7 @@ fn drm_frame_locked(
 
     drop(drm);
     // The 4-strip copy runs without Mutex<Drm> (drm_write stays held): `xh-drm-flip` commits/retires in parallel.
-    let ok = copy_damage(&d.frame, r, split_damage, |rect| write(&view, rect, blit_target));
+    let ok = copy_damage(&view, r, split_damage, |rect| write(&view, rect, blit_target));
     let mut drm = lock_drm(m);
     if drm.closed {
         return false;
@@ -4154,6 +4176,134 @@ fn drm_events_main() {
     }
 }
 
+#[derive(Default)]
+struct FitScratch {
+    row: Vec<u8>,
+    cols: Vec<usize>,
+    widths: (u32, u32),
+}
+
+#[derive(Default)]
+struct FitState {
+    scratch: FitScratch,
+    stats: FitStats,
+}
+
+#[derive(Default)]
+struct FitStats {
+    since_us: Option<i64>,
+    writes: u64,
+    bytes: u64,
+    copy_us: u64,
+}
+
+impl FitStats {
+    /// Count only successful writes, excluding queue wait and stride padding.
+    fn record(&mut self, start_us: i64, end_us: i64, size: (u32, u32)) -> Option<Self> {
+        let since = *self.since_us.get_or_insert(start_us);
+        let previous = if end_us.saturating_sub(since) >= 10_000_000 {
+            Some(std::mem::replace(self, Self { since_us: Some(start_us), ..Self::default() }))
+        } else {
+            None
+        };
+        self.writes += 1;
+        self.bytes += u64::from(size.0) * u64::from(size.1) * 4;
+        self.copy_us += end_us.saturating_sub(start_us).max(0) as u64;
+        previous
+    }
+
+    fn note(&self) {
+        logi!(
+            "display: DRM fit: {} writes, CPU copied {} bytes in {} us, GPU copied 0 bytes",
+            self.writes,
+            self.bytes,
+            self.copy_us,
+        );
+    }
+}
+
+/// Fit an oversized 8-bit frame to the panel without changing guest or panel modes.
+fn fit_bgrx(
+    (width, height): (u32, u32),
+    dst: &Frame,
+    scratch: &mut FitScratch,
+    mut read_row: impl FnMut(u32, &mut [u8]) -> bool,
+) -> bool {
+    let (dw, dh) = (dst.width, dst.height);
+    if width == 0 || height == 0 || dw == 0 || dh == 0 || dst.format != pixels::BGRX8 {
+        return false;
+    }
+    let Some(source_row_bytes) = (width as usize).checked_mul(4).filter(|&n| n <= 32768) else { return false };
+    let Some(dest_row_bytes) = (dw as usize).checked_mul(4) else { return false };
+    let pitch = dst.stride as usize;
+    let Some(end) = (dh as usize - 1).checked_mul(pitch).and_then(|n| n.checked_add(dest_row_bytes)) else {
+        return false;
+    };
+    if pitch < dest_row_bytes || end > dst.len {
+        return false;
+    }
+    let (fw, fh) = if u64::from(width) * u64::from(dh) >= u64::from(height) * u64::from(dw) {
+        (dw, (u64::from(height) * u64::from(dw) / u64::from(width)).max(1) as u32)
+    } else {
+        ((u64::from(width) * u64::from(dh) / u64::from(height)).max(1) as u32, dh)
+    };
+    let (left, top) = ((dw - fw) / 2, (dh - fh) / 2);
+    scratch.row.resize(source_row_bytes, 0);
+    if scratch.widths != (width, fw) {
+        scratch.cols.clear();
+        scratch.cols.extend((0..fw).map(|x| (u64::from(x) * u64::from(width) / u64::from(fw)) as usize * 4));
+        scratch.widths = (width, fw);
+    }
+    // SAFETY: our caller owns the assigned KMS writer slot, and all row ranges fit the view.
+    let output = unsafe { dst.bytes_mut() };
+    for y in 0..dh {
+        let at = y as usize * pitch;
+        let dest = &mut output[at..at + dest_row_bytes];
+        if y < top || y >= top + fh {
+            dest.fill(0);
+            continue;
+        }
+        let sy = (u64::from(y - top) * u64::from(height) / u64::from(fh)) as u32;
+        if !read_row(sy, &mut scratch.row) {
+            return false;
+        }
+        let split = left as usize * 4;
+        let (bar, right) = dest.split_at_mut(split);
+        let (fit, bar_r) = right.split_at_mut(fw as usize * 4);
+        bar.fill(0);
+        bar_r.fill(0);
+        for (pixel, sx) in fit.as_chunks_mut::<4>().0.iter_mut().zip(&scratch.cols) {
+            pixel.copy_from_slice(&scratch.row[*sx..*sx + 4]);
+        }
+    }
+    crate::virtio_gpu::wc_store_barrier();
+    true
+}
+
+fn copy_fitted_shadow(src: &Frame, dst: &Frame, scratch: &mut FitScratch) -> bool {
+    let Some(row_bytes) = (src.width as usize).checked_mul(src.bpp as usize) else { return false };
+    let Some(last_row) = src.height.checked_sub(1) else { return false };
+    let required = (last_row as usize).checked_mul(src.stride as usize).and_then(|n| n.checked_add(row_bytes));
+    if row_bytes > src.stride as usize
+        || required.is_none_or(|size| size > src.len)
+        || (src.format != pixels::RGBA16F && src.bpp != 4)
+    {
+        return false;
+    }
+    // SAFETY: the shadow is live; flush is called by its serialized writer.
+    let from = unsafe { std::slice::from_raw_parts(src.as_ptr(), src.len) };
+    fit_bgrx((src.width, src.height), dst, scratch, |sy, row| {
+        let Some(at) = (sy as usize).checked_mul(src.stride as usize) else { return false };
+        let Some(source) = at.checked_add(row_bytes).and_then(|end| from.get(at..end)) else { return false };
+        if src.format == pixels::RGBA16F {
+            pixels::rgba16f_to_8(row, source, false);
+        } else {
+            row.copy_from_slice(source);
+        }
+        true
+    })
+}
+
 /// Rows of the frame's rectangle `r` from `src` (xnuhost's frame: B,G,R,X 8-bit or half floats) into `dst` (a
 /// buffer's view, B,G,R,X 8-bit), at the same coordinates.
 fn copy_frame(src: &Frame, dst: &Frame, (x, y, w, h): Rect) -> bool {
@@ -4191,13 +4341,19 @@ fn copy_frame(src: &Frame, dst: &Frame, (x, y, w, h): Rect) -> bool {
 
 /// drm: a frame of the guest's, written by `write(view, rect)` straight into the panel's next buffer (B,G,R,X 8-bit,
 /// `view` of the guest frame's size; `rect`: what to copy, `damage` and what that buffer missed) and put on the panel.
-/// Some(whether the copy went); None: not the DRM back end, or the frame does not fit its mode, and the caller copies
-/// into xnuhost's frame and calls flush. One copy a frame (until 2026-11-28 two: into xnuhost's frame, then into the
+/// Some(whether the copy went); None: not the DRM back end, or a frame that needs fitting, so the caller supplies
+/// a complete source via xnuhost's shadow and flushes. One copy a frame (until 2026-11-28 two: into xnuhost's frame, then into the
 /// buffer).
 pub fn scanout_write(damage: Rect, write: &mut dyn FnMut(&Frame, Rect) -> bool) -> Option<bool> {
     let d = DISPLAY.get()?;
     let m = d.drm.as_ref()?;
-    lock_drm(m).view(&d.frame, 0)?;
+    let drm = lock_drm(m);
+    if drm.needs_fit(&d.frame) {
+        // Only the shadow flush can supply the full source to the scaler.
+        return None;
+    }
+    drm.view(&d.frame, 0)?;
+    drop(drm);
     crate::input::frame_shown(); // input.rs's touch-to-frame measurement
     Some(drm_sync_frame(d, m, damage, write))
 }
@@ -4285,7 +4441,9 @@ fn drm_post(
     seq: u64,
     done: &Done,
 ) -> bool {
-    if entries.iter().any(|e| xh_core::hooks::ram(e.addr, e.length as u64).is_none()) {
+    // The canonical shadow is the only writer for fitted frames. Protect the
+    // invariant even if a caller skips the direct() preflight.
+    if d.drm_fit || entries.iter().any(|e| xh_core::hooks::ram(e.addr, e.length as u64).is_none()) {
         return false;
     }
     let sent = now_us();
@@ -4609,6 +4767,7 @@ fn drm_copy_main() {
     let mut damage_note_at = now_us();
     let mut stages = DrmCopyStages::default();
     let mut track = DamageTrack::new();
+    let (output_w, output_h) = lock_drm(m).view_size(&d.frame);
     let (mut jobs, mut superseded, mut queued_bytes, mut copied_bytes, mut prepared, mut skipped, mut frame_bytes) =
         (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     loop {
@@ -4643,6 +4802,7 @@ fn drm_copy_main() {
         }
         jobs += 1;
         stages.dequeued(job.posted_us, t0);
+        let full_bytes = u64::from(output_w) * u64::from(output_h) * 4;
         queued_bytes += job
             .damage
             .rects()
@@ -4666,7 +4826,7 @@ fn drm_copy_main() {
             }
             continue;
         }
-        let full = DamageSet::full(d.frame.width, d.frame.height);
+        let full = DamageSet::full(output_w, output_h);
         let mut candidate = full;
         let mut hashed = false;
         let trackable =
@@ -4710,7 +4870,7 @@ fn drm_copy_main() {
             continue;
         }
         // The window's percentage is of the frames presented (a skipped one copied nothing and has no share).
-        frame_bytes += u64::from(d.frame.width) * u64::from(d.frame.height) * 4;
+        frame_bytes += full_bytes;
         let gpu_bytes_before = gpu_bytes;
         let mut bytes = 0u64;
         let mut copy_time: Option<(i64, i64)> = None;
@@ -4763,8 +4923,8 @@ fn drm_copy_main() {
 
 /// DIRTYFB of the rectangle of buffer `target` (the frame's coordinates, centred as Drm::view places them).
 fn drm_dirty(d: &Display, drm: &Drm, target: usize, (x, y, w, h): (u32, u32, u32, u32)) {
-    let f = &d.frame;
-    let mut clip = drm_dirty_clip(drm.w, drm.h, f.width, f.height, (x, y, w, h));
+    let (width, height) = drm.view_size(&d.frame);
+    let mut clip = drm_dirty_clip(drm.w, drm.h, width, height, (x, y, w, h));
     let mut dirty = kms::FbDirty {
         fb_id: drm.bufs[target].fb,
         clips_ptr: &mut clip as *mut _ as u64,
@@ -4867,6 +5027,16 @@ pub fn init(c: &Config) -> Result<(u32, u32, u32), Failed> {
     };
     // SAFETY: the memfd's map (or the heap buffer) is kept in the Display, which lives for the process's life.
     let frame = unsafe { Frame::new(pixels, bytes, width, height, stride, format) };
+    let drm_fit = drm.as_ref().is_some_and(|drm| drm.needs_fit(&frame));
+    if let Some(drm) = drm.as_ref().filter(|_| drm_fit) {
+        logi!(
+            "display: DRM CPU fit: {}x{} guest into native {}x{} panel; transfer-only GPU blit does not scale",
+            width,
+            height,
+            drm.w,
+            drm.h
+        );
+    }
     let display = Display {
         backend,
         frame,
@@ -4879,7 +5049,9 @@ pub fn init(c: &Config) -> Result<(u32, u32, u32), Failed> {
         serial_post: c.display_post_serial,
         present_ahb: c.display_present_ahb,
         ack_send: c.display_ack_send,
-        drm_gpu_blit: c.display_drm_gpu_blit && c.session_mode == config::SessionMode::Takeover,
+        drm_gpu_blit: c.display_drm_gpu_blit && !drm_fit && c.session_mode == config::SessionMode::Takeover,
+        drm_fit,
+        drm_fit_state: Mutex::new(FitState::default()),
         runtime: c.runtime.clone(),
         headless: AtomicBool::new(false),
         drm_wake: drm.as_ref().and_then(|_| {
@@ -4913,6 +5085,9 @@ pub fn init(c: &Config) -> Result<(u32, u32, u32), Failed> {
     let d = DISPLAY.get().unwrap();
     if d.drm.is_some() {
         for (name, main) in [("xh-drm-flip", drm_events_main as fn()), ("xh-drm-copy", drm_copy_main)] {
+            if d.drm_fit && name == "xh-drm-copy" {
+                continue;
+            }
             if std::thread::Builder::new().name(name.into()).spawn(main).is_err() {
                 loge!("display: thread {}: {}", name, std::io::Error::last_os_error());
                 return Err(Failed);
@@ -4984,7 +5159,25 @@ pub fn flush(x: u32, y: u32, w: u32, h: u32) {
     let Some(d) = DISPLAY.get() else { return };
     if let Some(m) = d.drm.as_ref() {
         let frame = d.frame;
-        drm_sync_frame(d, m, (x, y, w, h), &mut |view, r| copy_frame(&frame, view, r));
+        let fit = {
+            let drm = lock_drm(m);
+            drm.needs_fit(&frame).then(|| drm.full(&frame))
+        };
+        if let Some(full) = fit {
+            drm_sync_frame(d, m, full, &mut |view, _| {
+                let mut fit = d.drm_fit_state.lock().unwrap_or_else(|e| e.into_inner());
+                let start = now_us();
+                let written = copy_fitted_shadow(&frame, view, &mut fit.scratch);
+                if written {
+                    if let Some(window) = fit.stats.record(start, now_us(), (view.width, view.height)) {
+                        window.note();
+                    }
+                }
+                written
+            });
+        } else {
+            drm_sync_frame(d, m, (x, y, w, h), &mut |view, r| copy_frame(&frame, view, r));
+        }
     }
     if d.backend != DisplayBackend::Shm {
         return;

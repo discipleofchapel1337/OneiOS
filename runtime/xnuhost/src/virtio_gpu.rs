@@ -646,7 +646,7 @@ static COPY_POOL: OnceLock<CopyPool> = OnceLock::new();
 /// (Qualcomm SDE DPU scanout) see every pixel written into `pgprot_writecombine` KMS dumb buffers before
 /// `DRM_IOCTL_MODE_ATOMIC` flips the framebuffer.
 #[inline]
-fn wc_store_barrier() {
+pub(crate) fn wc_store_barrier() {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: Pure memory barrier with no stack or flag side effects.
     unsafe {

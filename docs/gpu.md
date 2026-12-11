@@ -1161,6 +1161,18 @@ The worker uses the visible pixel span for the Vulkan buffer and the exported DM
 its backing allocation. If Vulkan requires more bytes than the DMA-BUF provides, it reports the
 source or destination slot, span, actual allocation, required bytes and alignment, then falls back.
 
+An oversized 32-bit guest scanout (for example 1290×2796 on the Galaxy S26's
+1080×2340 panel) is fitted on the CPU into the unchanged native KMS mode
+instead of dropping frames. The guest size and panel refresh are unchanged.
+Fitted scanouts update one guest-sized shadow before redraw: a partial update
+therefore preserves pixels from the previous frame. The async copy thread and
+Vulkan worker remain available for non-fitted modes only.
+`display: DRM CPU fit` identifies this path; a transfer-only GPU copy cannot
+resize, so it should report zero GPU bytes here. `display: DRM fit:` reports
+successful panel writes, visible CPU bytes, and total fit/copy time separately
+from guest flush counts. This fallback does not claim
+hardware scaling or a performance improvement.
+
 xnuhost waits for transfer completion before queuing the buffer to KMS and answering the guest
 flush. If startup, import, or a safely completed copy fails, it uses the existing CPU path. If
 a transfer might still be writing, the session stops rather than letting the CPU or KMS reuse
