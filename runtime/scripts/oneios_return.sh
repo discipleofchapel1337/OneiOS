@@ -262,6 +262,10 @@ usb_cable_online() {
 usb_restore() {
     U="$BASE/usb"
     [ -f "$U" ] || { say "usb: no record of the switch ($U): left as it is ($(usb_now))"; return 0; }
+    if [ "$(sed -n 's/^adb=//p' "$U" | head -n 1)" != 1 ]; then
+        say "usb: USB debugging was not enabled at the switch: nothing put back"
+        return 0
+    fi
     ucfg=$(sed -n 's/^config=//p' "$U" | head -n 1)
     uctl=$(usb_name "$(sed -n 's/^controller=//p' "$U" | head -n 1)")
     ubound=$(sed -n 's/^udc=//p' "$U" | head -n 1)
@@ -284,7 +288,8 @@ usb_restore() {
         setprop ctl.start adbd
         say "usb: adbd was '$ua': ctl.start adbd"
     fi
-    if [ -n "$uctl" ] && [ "$ubound" = "$uctl" ]; then
+    if [ -n "$uctl" ] && [ "$ubound" = "$uctl" ] &&
+        { [ "$(getprop sys.usb.configfs)" != 1 ] || [ "$(getprop sys.usb.ffs.ready)" = 1 ]; }; then
         b=$(usb_read "$UDC_FILE")
         if [ -z "$b" ] || [ "$b" = none ]; then
             if echo "$uctl" 2>/dev/null > "$UDC_FILE"; then say "usb: UDC $uctl written back"
@@ -350,23 +355,23 @@ usb_rearm() {
         fi
     fi
     cur=$(getprop sys.usb.config)
+    # The setting takes precedence over a stale gadget config. Bound the Binder call so
+    # USB recovery cannot stall the return if SettingsProvider stops answering.
+    adb_enabled=""
+    if { [ -z "$T" ] || [ -x "$T/bin/settings" ]; } && command -v settings >/dev/null 2>&1; then
+        adb_enabled=$(timeout 3 settings get global adb_enabled 2>/dev/null) || adb_enabled=""
+    fi
+    if [ "$adb_enabled" = 0 ]; then
+        say "usb: re-arm: One UI has USB debugging disabled: nothing done"
+        return 0
+    fi
     want=""
     if usb_has_adb "$cur"; then
         want=$cur
     else
-        want_adb=0
-        [ -f "$U" ] && [ "$(sed -n 's/^adb=//p' "$U" | head -n 1)" = 1 ] && want_adb=1
-        usb_has_adb "$(getprop persist.sys.usb.config)" && want_adb=1
-        _ae=""
-        if { [ -z "$T" ] || [ -x "$T/bin/settings" ]; } && command -v settings >/dev/null 2>&1; then
-            _ae=$(settings get global adb_enabled 2>/dev/null)
-        fi
-        case "$_ae" in
-            1) want_adb=1 ;;
-            0) want_adb=0 ;;
-        esac
-        if [ "$want_adb" != 1 ]; then
-            say "usb: re-arm: adb is not in One UI's USB config now ('$cur') and USB debugging is off: nothing done"
+        # A saved config is only a template. Restoring adb requires confirmation from One UI.
+        if [ "$adb_enabled" != 1 ]; then
+            say "usb: re-arm: One UI's current USB config ('$cur') has no adb and USB debugging is unconfirmed: nothing done"
             return 0
         fi
         # Wait up to 5 s for UsbDeviceManager to finish its sec_charging -> sec_charging,adb transition.

@@ -412,8 +412,8 @@ What the scripts do (`runtime/scripts/oneios_switch.sh`, `runtime/scripts/oneios
 
 1. **At the switch's baseline** (One UI whole) it records `control/base/usb`: `sys.usb.config`, `sys.usb.state`,
    `persist.sys.usb.config`, `sys.usb.controller`, `sys.usb.configfs`, `init.svc.adbd`, the gadget's UDC file
-   (`/config/usb_gadget/g1/UDC`), whether USB debugging is on (adb in `sys.usb.config` or
-   `persist.sys.usb.config`, or `settings get global adb_enabled` = 1), and `repair=1` (or `0` when opted out via
+   (`/config/usb_gadget/g1/UDC`), whether USB debugging is on (`settings get global adb_enabled` with a 3 s limit,
+   falling back to adb in `sys.usb.config` or `persist.sys.usb.config` if the setting cannot be read), and `repair=1` (or `0` when opted out via
    `usb-repair.off` / `ONEIOS_USB_REPAIR=0`). `switch.log`: `USB of One UI: ...`.
 2. **After the framework's stop**, with USB debugging on, a USB watcher (`oneios_switch.sh --usb-watch`, a shell loop
    in init's namespace and the root cgroup, never in xnuhost's; not a realtime thread; `control/usb.log`) reads the
@@ -423,22 +423,24 @@ What the scripts do (`runtime/scripts/oneios_switch.sh`, `runtime/scripts/oneios
    required to come online (so a single-sample VBUS bounce never triggers writes or resets the re-arm budget). Online,
    at most one repair every 21 s, each only back to One UI's own values: adb gone from `sys.usb.config` (One UI's
    config again); `adbd` not running (`ctl.start adbd`); the UDC file empty (One UI's `sys.usb.controller` written into
-   it even when the switch happened unplugged with an empty UDC, falling through immediately to a `none` -> config
-   re-arm if the kernel rejects the write); online for 15 s with `sys.usb.state` missing `adb`,
+   it even when the switch happened unplugged with an empty UDC, once FunctionFS is ready on configfs phones,
+   falling through immediately to a `none` -> config re-arm if the kernel rejects the write); online for 15 s with `sys.usb.state` missing `adb`,
    `/sys/class/udc/<sys.usb.controller>/state` still `not attached`, `attached` or `powered`, or `sys.usb.configfs=1`
    with `sys.usb.ffs.ready != 1` (`sys.usb.config none`, then One UI's config, then writing the UDC if still empty;
    twice per debounced plug-in at most, so a wall charger that never enumerates is left alone). With USB debugging off
    it does nothing.
 3. **At the return** the watcher ends in step 1 (`control/usb-watch.off`, then its pid; it also ends on the state
    `returning`), and in step 4, before One UI's zygote starts, `usb_restore` puts `sys.usb.config` (with its triggers),
-   `adbd` and the UDC file back where they differ from the record (`return.log`: `usb: before the restore: ...`,
+   `adbd` and the UDC file back where they differ from the record if debugging was enabled at the switch. It checks
+   FunctionFS readiness before a manual configfs bind (`return.log`: `usb: before the restore: ...`,
    `usb: after the restore: ...`). Logged only; never a reason for the failsafe. **adb over USB is not back with
    `usb_restore` alone**: One UI's own framework sets the gadget up again when it starts (at UsbDeviceManager's start
    without adb, at boot completed with it), around the session's old `adbd`, which from then on serves nothing while
    every property looks right (S24 Ultra, 2026-12-04: no USB transport in `adb devices` until USB debugging was
    toggled). So last in the return (Gate C, after user 0 is unlocked and its 20 s), `usb_rearm` waits briefly for
-   `service check usb` and for `sys.usb.config` to settle (falling back to One UI's saved adb config from
-   `control/base/usb` if `UsbDeviceManager` left `adb` out while USB debugging is on), and re-arms `adbd` and the
+   `service check usb` and for `sys.usb.config` to settle. A bounded settings query honors an explicit USB debugging
+   off even when the gadget still lists adb. If the gadget lacks adb, the return requires a confirmed on setting
+   before it can fall back to One UI's saved config from `control/base/usb`. It re-arms `adbd` and the
    gadget **both plugged and unplugged** via `sys.usb.config none` (waiting for `sys.usb.state=none` and `adbd`
    stopped, with a `ctl.stop adbd` fallback for HAL-managed devices), then One UI's config again (waiting for
    `sys.usb.state`, `sys.usb.ffs.ready=1`, and `adbd` running, with `ctl.start adbd` and UDC write fallbacks).

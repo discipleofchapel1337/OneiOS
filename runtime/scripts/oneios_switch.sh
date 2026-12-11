@@ -938,7 +938,11 @@ usb_save() {
     _adb=0
     usb_has_adb "$_cfg" && _adb=1
     usb_has_adb "$(getprop persist.sys.usb.config)" && _adb=1
-    [ "$(settings get global adb_enabled 2>/dev/null)" = 1 ] && _adb=1
+    _enabled=$(timeout 3 settings get global adb_enabled 2>/dev/null) || _enabled=""
+    case "$_enabled" in
+        1) _adb=1 ;;
+        0) _adb=0 ;;
+    esac
     {
         echo "adb=$_adb"
         echo "config=$_cfg"
@@ -1147,6 +1151,7 @@ case "$MODE" in
         OFF=""; [ "$REPAIR" = 1 ] || OFF=" (repairs are off: logged only; remove $STAGE/usb-repair.off to turn them on)"
         act() { [ "$REPAIR" = 1 ] || return 0; "$@"; }
         udc_put() { [ "$REPAIR" = 1 ] || return 0; echo "$1" 2>/dev/null > "$UDC_FILE"; }
+        usb_ffs_ready() { [ "$(getprop sys.usb.configfs)" != 1 ] || [ "$(getprop sys.usb.ffs.ready)" = 1 ]; }
         usb_rearm_gadget() {
             tries=$((tries + 1)); fix=$n
             usay "$1: re-armed (sys.usb.config none, then $CFG; $tries of 2 for this plug-in)$OFF"
@@ -1155,7 +1160,7 @@ case "$MODE" in
             act setprop sys.usb.config "$CFG"
             sleep 2
             b=$(usb_read "$UDC_FILE"); [ "$b" != none ] || b=""
-            if [ -n "$CTRL" ] && [ -z "$b" ]; then
+            if [ -n "$CTRL" ] && [ -z "$b" ] && usb_ffs_ready; then
                 if udc_put "$CTRL"; then usay "UDC $CTRL written after the re-arm$OFF"
                 else usay "UDC $CTRL could not be written after the re-arm"; fi
             fi
@@ -1207,7 +1212,11 @@ case "$MODE" in
                     usay "adbd is '$(getprop init.svc.adbd)': ctl.start adbd$OFF"
                     act setprop ctl.start adbd; fix=$n
                 elif [ -n "$CTRL" ] && [ -z "$b" ]; then
-                    if udc_put "$CTRL"; then
+                    if ! usb_ffs_ready; then
+                        if [ $tries -lt 2 ] && [ $((n - plug)) -ge 5 ]; then
+                            usb_rearm_gadget "the gadget was unbound and FunctionFS is not ready"
+                        fi
+                    elif udc_put "$CTRL"; then
                         usay "the gadget was unbound: UDC $CTRL written$OFF"
                         fix=$n
                     else

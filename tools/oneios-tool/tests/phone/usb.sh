@@ -185,17 +185,21 @@ SH
   p0=$(polls); wait_for 10 polls_past $((p0 + 4))
   [ ! -s "$U/config/usb_gadget/g1/UDC" ] && [ ! -e "$U/log/setprop" ] &&
     ok "usb watcher: single-sample VBUS bounce stays offline" || bad "usb watcher: VBUS bounce" "$(setprops)"
-  # Real plug-in during iOS session: binds UDC even though udc= was empty at the switch!
+  # Real plug-in during iOS session: wait for the delayed FunctionFS endpoints before binding.
+  setp sys.usb.ffs.ready 0
+  echo 4 > "$U/.fake/delay-ffs-ready"
   echo 1 > "$U/sys/class/power_supply/usb/online"
   wait_for 10 grep -qx "$CTRL" "$U/config/usb_gadget/g1/UDC" && grep -q "the gadget was unbound: UDC $CTRL written" "$U/usb-unplugged.log" &&
-    ok "usb watcher: unplugged switch -> plug into PC binds UDC even when udc was empty at switch" ||
+    [ ! -e "$U/.fake/premature-udc-bind" ] && [ "$(prop sys.usb.ffs.ready)" = 1 ] &&
+    ok "usb watcher: plug-in after an unplugged switch binds UDC once FunctionFS is ready" ||
     bad "usb watcher: unplugged->plugged bind" "$(tail -n 4 "$U/usb-unplugged.log" | tr '\n' '|')"
   echo configured > "$U/sys/class/udc/$CTRL/state"
   # Unwritable UDC (simulating kernel -ENODEV when ffs.adb is not ready) falls through to none -> CFG re-arm
   echo 0 > "$U/sys/class/power_supply/usb/online"; p0=$(polls); wait_for 10 polls_past $((p0 + 2))
   : > "$U/config/usb_gadget/g1/UDC"; chmod a-w "$U/config/usb_gadget/g1/UDC"; rm -f "$U/log/setprop"
   echo 1 > "$U/sys/class/power_supply/usb/online"
-  wait_for 20 grep -q "the gadget was unbound and UDC $CTRL write failed: re-armed" "$U/usb-unplugged.log" &&
+  wait_for 20 grep -qx 'sys.usb.config sec_charging,adb' "$U/log/setprop" &&
+    grep -q "the gadget was unbound and UDC $CTRL write failed: re-armed" "$U/usb-unplugged.log" &&
     grep -q "^sys.usb.config none|sys.usb.config sec_charging,adb|" <(grep '^sys.usb.config' "$U/log/setprop" | tr '\n' '|'; echo) &&
     ok "usb watcher: failed UDC write falls through to none -> CFG re-arm" ||
     bad "usb watcher: UDC write fail fallback" "$(setprops) $(tail -n 4 "$U/usb-unplugged.log" | tr '\n' '|')"
@@ -263,6 +267,13 @@ SH
   [ "$(setprops)" = "sys.usb.config none|sys.usb.config sec_charging,adb|" ] && [ "$(prop init.svc.adbd)" = running ] && [ "$(prop sys.usb.ffs.ready)" = 1 ] &&
     ok "usb re-arm (unplugged): replaces stale adbd even when unplugged" || bad "usb re-arm (unplugged)" "$(setprops)"
   # sys.usb.config lost adb during system_server restart (sec_charging) while One UI had adb=1: falls back to saved config
+  cat > "$U/bin/settings" <<'SH'
+#!/bin/sh
+[ "$*" = 'get global adb_enabled' ] || exit 2
+cat "$ONEIOS_TEST_ROOT/.fake/adb-enabled"
+SH
+  chmod +x "$U/bin/settings"
+  echo 1 > "$U/.fake/adb-enabled"
   setp sys.usb.config sec_charging; setp sys.usb.state sec_charging; rm -f "$U/log/setprop"
   check "usb re-arm (config lost adb): falls back to One UI's saved config" 0 "falling back to One UI's 'sec_charging,adb'" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
   [ "$(setprops)" = "sys.usb.config none|sys.usb.config sec_charging,adb|" ] && [ "$(prop sys.usb.state)" = sec_charging,adb ] &&
@@ -279,10 +290,33 @@ SH
     ok "usb re-arm (HAL): explicit ctl.stop/ctl.start adbd and UDC bind waits for fresh ffs.ready" ||
     bad "usb re-arm (HAL)" "$(setprops); delay=$(cat "$U/.fake/delay-ffs-ready" 2>/dev/null); prem=$(test -e "$U/.fake/premature-udc-bind" && echo yes || echo no); ffs=$(prop sys.usb.ffs.ready)"
   # USB debugging OFF: does nothing
+  echo 0 > "$U/.fake/adb-enabled"
   props; printf '%s\n' "sys.usb.config=sec_charging" "sys.usb.state=sec_charging" "persist.sys.usb.config=sec_charging" "sys.usb.controller=$CTRL" "init.svc.adbd=stopped" > "$U/props"
   run_sw --usb-save > /dev/null 2>&1; rm -f "$U/log/setprop"
-  check "usb re-arm (adb off): does nothing" 0 "and USB debugging is off: nothing done" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
+  check "usb re-arm (adb off): does nothing" 0 "One UI has USB debugging disabled: nothing done" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
   [ ! -e "$U/log/setprop" ] && ok "usb re-arm (adb off): no property set" || bad "usb re-arm (adb off)" "$(setprops)"
+  props; : > "$U/config/usb_gadget/g1/UDC"
+  run_sw --usb-save > /dev/null 2>&1
+  grep -qx 'adb=0' "$C/base/usb" &&
+    ok "usb save (adb off with stale gadget config): records USB debugging off" || bad "usb save (stale config)" "$(cat "$C/base/usb")"
+  check "usb restore (adb off with stale gadget config): leaves gadget alone" 0 "USB debugging was not enabled at the switch" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-restore
+  check "usb re-arm (adb off with stale gadget config): does nothing" 0 "One UI has USB debugging disabled: nothing done" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
+  [ ! -e "$U/log/setprop" ] && [ ! -s "$U/config/usb_gadget/g1/UDC" ] &&
+    ok "usb re-arm (adb off with stale gadget config): no adbd restart or UDC bind" || bad "usb re-arm (stale config)" "$(setprops)"
+  # Model a timed-out SettingsProvider. Neither stale persist state nor partial output from the failed query enables adb.
+  cat > "$U/bin/timeout" <<'SH'
+#!/bin/sh
+[ "$*" = '3 settings get global adb_enabled' ] || exit 2
+touch "$ONEIOS_TEST_ROOT/.fake/settings-timed-out"
+echo 1
+exit 124
+SH
+  chmod +x "$U/bin/timeout"
+  echo 1 > "$U/.fake/adb-enabled"; setp sys.usb.config sec_charging; setp sys.usb.state sec_charging
+  check "usb re-arm (settings timed out): returns without reintroducing adb" 0 "USB debugging is unconfirmed: nothing done" env ONEIOS_TEST_ROOT=$U sh "$RT" --usb-rearm
+  [ -e "$U/.fake/settings-timed-out" ] && [ ! -e "$U/log/setprop" ] && [ ! -s "$U/config/usb_gadget/g1/UDC" ] &&
+    ok "usb re-arm (settings timed out): uses bounded read and discards failed output" || bad "usb re-arm (settings timeout)" "$(setprops)"
+  rm -f "$U/bin/timeout"
 
   # ---- the session's order, and no listing
   line() { grep -n -m1 -F -- "$2" "$1" | cut -d: -f1; }
