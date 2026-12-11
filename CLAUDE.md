@@ -33,6 +33,10 @@ kernel. Read first: [README.md](README.md) (status), [docs/architecture.md](docs
 > "<progress>|<the end line>|error|FAILED"` (every end, the failures too, not only success), and read the log when
 > its end line arrives. No `tmux wait-for` in the foreground or in a background task, no `sleep`.
 
+> **Always skip the tests lane in releases (2026-12-11).** Build releases with
+> `scripts/release/release.sh VERSION --skip-tests`: host tests are run and fixed separately before the release,
+> never as a release lane. The runtime lane's own package and auth add-on checks still run.
+
 > **No qemu boots: test on the phone (2026-11-24).** Do not boot the kernel or the runtime under qemu (the 25-minute
 > test-kernel or `--mode bench` boots) to check a change, unless the owner asks for it. Run the fast host tests
 > (`runtime/host-tests.sh`, whose qemu `boot` part now runs only with `QEMU=1`; `kernel/tests/host.sh`, unit tests), build, and hand the files
