@@ -385,7 +385,7 @@ fn execute(root: &Path, options: Options) -> Result<()> {
     })?;
     let archive = out.join(&asset);
     let mut zstd = Command::new("zstd");
-    zstd.args(["-q", "-19", "-f", "-o"]).arg(&archive).arg(&tar);
+    zstd.args(["-q", "-19", &format!("-T{jobs}"), "-f", "-o"]).arg(&archive).arg(&tar);
     let status = zstd.status().map_err(|error| {
         format!("zstd is missing ({error}): the kit's archive is zstd-compressed (scripts/setup/ios-toolchain.sh)")
     })?;

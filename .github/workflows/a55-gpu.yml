@@ -54,7 +54,6 @@ jobs:
           IOS_MIN: '16.5'
           IOS_TARGET: arm64-apple-ios16.5
           IOS_CODESIGN_ALLOCATE: /usr/bin/codesign_allocate
-          JOBS: '6'
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/bin:$PATH"   # GNU awk (gen-gld.sh's lists)

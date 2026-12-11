@@ -489,7 +489,7 @@ jobs:
       - name: Unit tests and the debug APK (full edition, no packed sets)
         timeout-minutes: 40
         working-directory: app/app-android
-        run: timeout --signal=TERM --kill-after=30s 35m ./gradlew --parallel --build-cache --max-workers=4 --console=plain --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" test assembleFullDebug
+        run: timeout --signal=TERM --kill-after=30s 35m ./gradlew --parallel --build-cache --max-workers="$(nproc)" --console=plain --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" test assembleFullDebug
       - name: Name the APK, its version
         id: apk
         run: |
@@ -590,7 +590,7 @@ jobs:
           export PATH
           for t in gstat gsha256sum gtimeout gtac gsed; do command -v "$t" > /dev/null && echo "note: $t is still on PATH: $(command -v "$t")"; done
           echo "macOS $(sw_vers -productVersion), sh: $(ls -l /bin/sh | awk '{print $NF}'), stat: $(command -v stat)"
-          "$timeout_bin" --signal=TERM --kill-after=30s 35m ./gradlew --parallel --build-cache --max-workers=4 --console=plain --continue --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" test
+          "$timeout_bin" --signal=TERM --kill-after=30s 35m ./gradlew --parallel --build-cache --max-workers="$(sysctl -n hw.ncpu)" --console=plain --continue --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" test
       - name: Failed tests
         if: failure()
         working-directory: app/app-android

@@ -1034,7 +1034,10 @@ fn package(root: &Path, version: &str, with_gunyah: bool) -> Result<()> {
     let tar = work.join(format!("{name}.tar"));
     pack::archive(&stage, &list, &epoch, &tar).map_err(pack_error)?;
     let archive = out.join(format!("{name}.tar.zst"));
-    checked(Command::new("zstd").args(["-q", "-19", "-f", "-o"]).arg(&archive).arg(&tar), "zstd runtime package")?;
+    checked(
+        Command::new("zstd").args(["-q", "-19", &format!("-T{workers}"), "-f", "-o"]).arg(&archive).arg(&tar),
+        "zstd runtime package",
+    )?;
     let archive_hash = write_sum(&out, &format!("{name}.tar.zst"))?;
     copy_file(&stage.join("runtime.json"), &out.join(format!("{name}.runtime.json")))?;
     let tool_name = format!("oneios-tool-{version}-android-arm64");

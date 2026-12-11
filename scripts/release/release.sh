@@ -373,7 +373,8 @@ lane_apk() {
   local bt=$SDK/build-tools/37.0.0 src=app/app-android/app/build/outputs/apk/full/debug/app-full-debug.apk
   app/scripts/build-guest-manager.sh --debug
   rm -f "$src"
-  ( cd app/app-android && ./gradlew --no-daemon --max-workers=3 test assembleFullDebug \
+  local apk_workers=${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
+  ( cd app/app-android && ./gradlew --no-daemon --max-workers="$apk_workers" test assembleFullDebug \
       -Pandroid.injected.signing.store.file="$KEYSTORE" -Pandroid.injected.signing.store.password=android \
       -Pandroid.injected.signing.key.alias=androiddebugkey -Pandroid.injected.signing.key.password=android )
   [ -s "$src" ] || { echo "no $src"; return 1; }
