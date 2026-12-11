@@ -2046,7 +2046,8 @@ The `blk.rs` flush counts and times count every `fdatasync`, whichever side (vCP
   older BGRA UI frame can never flash over a newer half-float (Camera/HDR) or 2D frame. One copy a frame either way,
   and the flush never waits for a vblank. Since 2026-12-10 the copy thread also hashes the guest's scanout in 64x64
   tiles (`virtio_gpu::blob_tile_hashes`, excluding row padding and splitting eligible frames across the four copy-pool
-  threads). The guest's flush rectangle is only a hint. With a valid baseline, an identical hashed frame is neither
+  threads). If the frame cannot be split across workers, the display takes the whole-frame copy path without hashing.
+  The guest's flush rectangle is only a hint. With a valid baseline, an identical hashed frame is neither
   copied nor flipped (its flush is still answered and counted as skipped); local changes copy only their tiles
   (`display/damage.rs`). Each target buffer takes the union of damage since it was last written. If at least half the
   frame is dirty and the gap is under 40 ms, the next 24 close-spaced frames bypass hashing and take the whole-frame

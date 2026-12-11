@@ -1705,10 +1705,9 @@ fn full_width_contiguous_rows_into() {
     assert_eq!(&f16_dst_buf[3 * 72 + 64..4 * 72], &[0xaau8; 8], "last row trailing padding untouched");
 }
 
-/// Damage tile hashes (`blob_tile_hashes`): the same frame hashes the same however the guest's segments split it
+/// Damage tile hashes: the same frame hashes the same however the guest's segments split it
 /// (one- and three-byte lengths and mid-pixel boundaries included), one changed pixel marks exactly its tile, row
-/// padding is not hashed, and a short blob, a stride too narrow for the rows, a too-small output or a segment that is
-/// not RAM is refused.
+/// padding is not hashed, and a short blob or a segment outside RAM is refused.
 #[test]
 fn blob_tile_hashes_track_changed_tiles_across_segment_splits() {
     testing::install();
@@ -1731,7 +1730,10 @@ fn blob_tile_hashes_track_changed_tiles_across_segment_splits() {
     let whole = vec![Entry::new(ram.pa(0), bytes as u32)];
     let mut one = vec![0u64; n];
     ram.write(0, &frame);
-    assert!(blob_tile_hashes(&whole, 0, stride, (w, h), 64, &mut one), "the whole frame in one segment");
+    assert!(
+        blob_tile_hashes_band(&whole, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut one),
+        "the whole frame in one segment"
+    );
 
     // The same bytes in segments of 1, 3, 7, 9 and 4093 bytes (not word- or pixel-aligned), each followed by a gap
     // of bytes that are not the frame: the hashes must not change.
@@ -1749,7 +1751,10 @@ fn blob_tile_hashes_track_changed_tiles_across_segment_splits() {
             at += len + 64;
         }
         let mut split = vec![0u64; n];
-        assert!(blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut split), "segments of {chunk} bytes");
+        assert!(
+            blob_tile_hashes_band(&entries, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut split),
+            "segments of {chunk} bytes"
+        );
         assert_eq!(one, split, "a segment split must not change the hashes ({chunk})");
     }
 
@@ -1758,7 +1763,7 @@ fn blob_tile_hashes_track_changed_tiles_across_segment_splits() {
     frame[cy * stride as usize + cx * 4] ^= 0x5a;
     ram.write(0, &frame);
     let mut changed = vec![0u64; n];
-    assert!(blob_tile_hashes(&whole, 0, stride, (w, h), 64, &mut changed));
+    assert!(blob_tile_hashes_band(&whole, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut changed));
     let expect = (cy as u32 / 64 * w.div_ceil(64) + cx as u32 / 64) as usize;
     let diff: Vec<usize> = (0..n).filter(|&i| one[i] != changed[i]).collect();
     assert_eq!(diff, vec![expect], "one pixel marks only its tile");
@@ -1767,17 +1772,21 @@ fn blob_tile_hashes_track_changed_tiles_across_segment_splits() {
     frame[w as usize * 4] ^= 0xff;
     ram.write(0, &frame);
     let mut padded = vec![0u64; n];
-    assert!(blob_tile_hashes(&whole, 0, stride, (w, h), 64, &mut padded));
+    assert!(blob_tile_hashes_band(&whole, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut padded));
     assert_eq!(changed, padded, "padding between rows is not hashed");
 
     // Refusals.
     let mut out = vec![0u64; n];
-    assert!(!blob_tile_hashes(&whole, 0, w * 4 - 4, (w, h), 64, &mut out), "a stride narrower than the rows");
     let short = vec![Entry::new(ram.pa(0), (bytes - stride as usize) as u32)];
-    assert!(!blob_tile_hashes(&short, 0, stride, (w, h), 64, &mut out), "a blob shorter than the frame");
-    assert!(!blob_tile_hashes(&whole, 0, stride, (w, h), 64, &mut out[..n - 1]), "a too-small output");
+    assert!(
+        !blob_tile_hashes_band(&short, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut out),
+        "a blob shorter than the frame"
+    );
     let elsewhere = vec![Entry::new(0x1000, 16)];
-    assert!(!blob_tile_hashes(&elsewhere, 0, stride, (w, h), 64, &mut out), "a segment that is not RAM");
+    assert!(
+        !blob_tile_hashes_band(&elsewhere, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut out),
+        "a segment that is not RAM"
+    );
 }
 
 /// Solid tiles (`blob_tile_hashes`): a 64x64 tile is 64 identical rows, which a rotate-and-xor row fold cancels to
@@ -1799,13 +1808,16 @@ fn blob_tile_hashes_distinguish_solid_colours() {
         }
         ram.write(0, &frame);
         let mut out = vec![0u64; 1];
-        assert!(blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut out), "one solid tile");
+        assert!(blob_tile_hashes_band(&entries, 0, stride, (w, h), 64, 0, h.div_ceil(64), &mut out), "one solid tile");
         hashes.push(out[0]);
     }
     assert_ne!(hashes[0], hashes[1], "black and a dark grey must hash differently");
     assert_ne!(hashes[1], hashes[2], "a dark grey and white must hash differently");
     assert_ne!(hashes[0], hashes[2], "black and white must hash differently");
     assert!(hashes.iter().all(|&h| h != 0), "no solid tile folds to zero: {hashes:?}");
+    let mut out = [0];
+    assert!(!blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut out));
+    assert_eq!(out, [0], "the frame path must skip hashing when it cannot split the work");
 }
 
 /// Parallel 4-strip `blob_tile_hashes` (`COPY_POOL`) matches `blob_tile_hashes_band` bit-for-bit across a large
@@ -1843,6 +1855,8 @@ fn blob_tile_hashes_parallel_matches_serial_across_strips() {
     let mut via_entry = vec![0u64; n];
     assert!(blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut via_entry));
     assert_eq!(via_entry, serial);
+    assert!(!blob_tile_hashes(&entries, 0, w * 4 - 4, (w, h), 64, &mut via_entry), "stride narrower than a row");
+    assert!(!blob_tile_hashes(&entries, 0, stride, (w, h), 64, &mut via_entry[..n - 1]), "output too small");
 }
 
 /// Parallel 4-strip `blob_rows_bgrx` (`xh-drm-copy` + `xh-drm-cp1..3`) matches single-threaded `Gpu::rows_into`

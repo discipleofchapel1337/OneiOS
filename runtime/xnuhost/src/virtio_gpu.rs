@@ -1053,10 +1053,7 @@ pub(crate) fn blob_tile_hashes(
     if out.len() < needed {
         return false;
     }
-    if let Some(ok) = blob_tile_hashes_parallel(entries, offset, stride, (width, height), tile, &mut out[..needed]) {
-        return ok;
-    }
-    blob_tile_hashes_band(entries, offset, stride, (width, height), tile, 0, tiles_y, &mut out[..needed])
+    blob_tile_hashes_parallel(entries, offset, stride, (width, height), tile, &mut out[..needed]).unwrap_or(false)
 }
 
 /// Folds one tile row's hash into the tile's. Multiplication by an odd constant (invertible) with the row index mixed
