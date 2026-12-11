@@ -53,11 +53,9 @@ jobs:
             git -C "$PREFIX/src/cctools-port" fetch -q --depth 1 https://github.com/tpoechtrager/cctools-port.git 3e694ee7393af2a4ce8bd6e7dae28fe37450aa87
             git -C "$PREFIX/src/cctools-port" checkout -q FETCH_HEAD
             cd "$PREFIX/src/cctools-port/cctools"
-            mkdir -p "$PREFIX/include/dispatch"
-            echo "I2lmbmRlZiBfT05FSU9TX0RJU1BBVENIX1NUVUJfSAojZGVmaW5lIF9PTkVJT1NfRElTUEFUQ0hfU1RVQl9ICiNpbmNsdWRlIDxzdGRkZWYuaD4KI2luY2x1ZGUgPHN0ZGludC5oPgojaWZkZWYgX19jcGx1c3BsdXMKZXh0ZXJuICJDIiB7CiNlbmRpZgp0eXBlZGVmIGxvbmcgZGlzcGF0Y2hfb25jZV90Owp0eXBlZGVmIHZvaWQgKmRpc3BhdGNoX3F1ZXVlX3Q7CnR5cGVkZWYgdm9pZCAoXmRpc3BhdGNoX2Jsb2NrX3QpKHZvaWQpOwpzdGF0aWMgaW5saW5lIHZvaWQgZGlzcGF0Y2hfb25jZShkaXNwYXRjaF9vbmNlX3QgKnByZWQsIGRpc3BhdGNoX2Jsb2NrX3QgYmxvY2spIHsgaWYgKCpwcmVkID09IDApIHsgKnByZWQgPSAxOyBibG9jaygpOyB9IH0Kc3RhdGljIGlubGluZSBkaXNwYXRjaF9xdWV1ZV90IGRpc3BhdGNoX2dldF9nbG9iYWxfcXVldWUobG9uZyBpZGVudGlmaWVyLCB1bnNpZ25lZCBsb25nIGZsYWdzKSB7ICh2b2lkKWlkZW50aWZpZXI7ICh2b2lkKWZsYWdzOyByZXR1cm4gTlVMTDsgfQpzdGF0aWMgaW5saW5lIHZvaWQgZGlzcGF0Y2hfYXBwbHkoc2l6ZV90IGl0ZXJhdGlvbnMsIGRpc3BhdGNoX3F1ZXVlX3QgcXVldWUsIHZvaWQgKF5ibG9jaykoc2l6ZV90KSkgeyAodm9pZClxdWV1ZTsgZm9yIChzaXplX3QgaSA9IDA7IGkgPCBpdGVyYXRpb25zOyBpKyspIGJsb2NrKGkpOyB9CiNpZmRlZiBfX2NwbHVzcGx1cwp9CiNlbmRpZgojZW5kaWYK" | base64 -d > "$PREFIX/include/dispatch/dispatch.h"
             sed -i 's/.*Required library lib.*/echo skipping/' configure
             ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
-              CC=clang CXX=clang++ CPPFLAGS="-I$PREFIX/include -fblocks" LDFLAGS="-Wl,-rpath,$PREFIX/lib -lBlocksRuntime" \
+              CC=clang CXX=clang++ LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
               ./configure --prefix="$PREFIX/cctools" --with-libtapi="$PREFIX"
             make -j4 && make install
             for f in "$PREFIX"/cctools/bin/*; do
