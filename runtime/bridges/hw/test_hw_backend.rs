@@ -122,16 +122,19 @@ fn host_device() {
         assert_eq!(e.config.contains(&"s26-gpu-refresh-budget=1"), is_ultra, "{}", e.name);
         assert_eq!(e.config.contains(&"s26-gpu-blob-prep=1"), is_ultra, "{}", e.name);
     }
-    // The home device (S24 Ultra): Boot 15k/15l stable defaults + Boot11-proved fast-first / core_ctl pins.
+    // The home device (S24 Ultra): usage-based full GPU/CPU ramping + Boot11-proved fast-first / core_ctl pins.
     assert!(
         t[0].config.contains(&"pen=auto")
             && t[0].config.contains(&"encoder=auto")
             && t[0].config.contains(&"session-mode=takeover")
-            && t[0].config.contains(&"thermal-cap-uclamp-max=448")
-            && t[0].config.contains(&"thermal-cap-dwell-ms=120000")
+            && t[0].config.contains(&"gpu-level=hold")
+            && t[0].config.contains(&"gpu-anim-hold-ms=1200")
+            && t[0].config.contains(&"cpu-ui-hold-ms=250")
+            && t[0].config.contains(&"thermal-cap-uclamp-max=640")
+            && t[0].config.contains(&"thermal-cap-dwell-ms=30000")
             && t[0].config.contains(&"sensors-hz=20")
             && t[0].config.contains(&"ram-session-reserve=2048M")
-            && !t[0].config.iter().any(|c| c.contains("oneios-fault-around="))
+            && t[0].config.iter().any(|c| c.contains("oneios-fault-around=8"))
             && t[0].env == ["ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1"]
             && t[0].takeover
     );

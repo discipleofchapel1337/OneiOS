@@ -2796,12 +2796,10 @@ impl Config {
             && (!configured_mode || self.session_mode == SessionMode::Takeover);
         let s24_drm = s24_takeover && self.display == DisplayBackend::Drm;
         let drm_defaults: &[&str] = if s24_drm { &["gpu-kgsl-ui-rb=1", "display-drm-gpu-blit=1"] } else { &[] };
-        for pair in entry.config.iter().chain(drm_defaults).map(|pair| match (s24_takeover, *pair) {
-            (true, "gpu-level=hold") => "gpu-level=deadline",
-            (true, "gpu-anim-hold-ms=1200") => "gpu-anim-hold-ms=0",
-            (true, "cpu-ui-hold-ms=250") => "cpu-ui-hold-ms=100",
-            (_, pair) => pair,
-        }) {
+        // Keep S24 Ultra's usage-based GPU/CPU hold defaults (`gpu-level=hold`, `gpu-anim-hold-ms=1200`,
+        // `cpu-ui-hold-ms=250`) intact on Takeover so Adreno 750 ramps to 1000 MHz during active frames and
+        // drops back to the governor at idle (instead of starting active frames at 80 MHz under `deadline`).
+        for pair in entry.config.iter().chain(drm_defaults) {
             let bad = |what: &str| ConfigError::new(format!("host table: {}: {pair} is {what}", entry.name));
             let Some((key, value)) = pair.split_once('=').filter(|(k, _)| k.len() < 64) else {
                 return Err(bad("not KEY=VALUE"));
@@ -2814,7 +2812,7 @@ impl Config {
             } else if key == "session-mode" && value == "takeover" && (self.mode != Mode::Takeover || !self.input) {
                 taken.push(format!("{pair} not taken (needs mode=takeover and input=1)"));
             } else {
-                taken.push(pair.to_owned());
+                taken.push((*pair).to_owned());
             }
         }
         let taken = taken.join(", ");

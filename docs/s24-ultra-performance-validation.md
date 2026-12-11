@@ -52,14 +52,15 @@ These settings apply to the next session and do not change the device defaults. 
 in paired performance measurements; record actual presentations, CPU/GPU time, and thermal zones rather than the
 selected panel rate alone.
 
-Boot 15k/15l used `gpu-level=hold`; the #172 log likewise had all counted frames
-at the top GPU level. The current SM-S928 Takeover profile instead uses
-`gpu-level=deadline`, no GPU animation clock hold, and a 100 ms CPU UI hold.
-It keeps the existing 120 Hz panel default and thermal guard. A matching
-switch/runtime pair defaults to DRM if supported; Vulkan blit remains conditional
-on compatible buffers, with CPU fallback. These are starting settings, not a
-measured temperature or FPS improvement. Use the same device and compare against
-`gpu-level=hold`, `gpu-anim-hold-ms=1200`, and `cpu-ui-hold-ms=250` to measure it.
+Boot 15k/15l used `gpu-level=hold`, `gpu-anim-hold-ms=1200`, and `cpu-ui-hold-ms=250` (settling at 30.2 C case
+and 3.8–4.3 ms GPU frame times). The SM-S928 Takeover profile keeps those usage-based ramping defaults (full
+Adreno 750 1000 MHz during active frames/animations, releasing back to the KGSL governor at idle; full hardware
+CPU clocks under `uclamp-rule=work` ramping up under load and to 0 at idle) alongside `oneios-fault-around=8`
+(Boot 15k showed 5.1M user TLB fills/30s with `fault-around=0`), `thermal-cap-uclamp-max=640`, and
+`thermal-cap-dwell-ms=30000` (keeping the 50 C case thermal safeguard without holding 43% CPU for 2 minutes).
+A matching switch/runtime pair defaults to DRM with `gpu-kgsl-ui-rb=1` and `display-drm-gpu-blit=1` if supported;
+Vulkan blit remains conditional on compatible buffers, with CPU fallback. Explicit `xnuhost.conf` or CLI settings
+(`gpu-level=deadline`, `gpu-anim-hold-ms=0`, `cpu-ui-hold-ms=100`, etc.) always override.
 
 ## Run the comparison
 

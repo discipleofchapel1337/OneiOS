@@ -99,14 +99,15 @@ static TABLE: [HostDevice; 13] = [
     // get this entry by their SoC (SM8650, the SoC's entry), which has no defaults either.
     // takeover: session-mode=takeover is allowed and default on S24 Ultra (docs/booter.md 2.9d; explicit
     // session-mode=hosted still overrides cleanly, and bench / --no-input runs stay hosted).
-    // config (2026-11-28, updated 2026-12-07): matches the owner's stable Boot 15k/15l S24 Ultra config (settled at
-    // 114-168% host CPU, case 30.2 C, SoC 37-57 C, 0 thermal bounces; vs issue #133 defaults at 740% CPU / 50.5 C case /
-    // 26 bounces): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold,
-    // gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, sensors-hz=20, ram-session-reserve=2048M,
-    // thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
-    // Confirmed SM-S928 models use a tighter Takeover GPU/CPU profile via xnuhost's host layer. DRM is selected by the
-    // switch only after a matching --host-info hint so the switch and xnuhost agree about the SurfaceFlinger handoff.
-    // These defaults never override an explicit xnuhost.conf or CLI setting.
+    // config (2026-11-28, updated 2026-12-11): full GPU/CPU ramping on usage while keeping thermals in check —
+    // pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold + gpu-anim-hold-ms=1200
+    // (ramps Adreno 750 to 1000 MHz during active frames/animations and releases back to the governor at idle,
+    // Boot 15k/15l settled at 30.2 C case / 3.8-4.3 ms frames), cpu-ui-hold-ms=250 (uclamp-rule=work ramps vCPUs
+    // up under load and to 0 at idle with full hardware clocks available), sensors-hz=20, ram-session-reserve=2048M,
+    // thermal-cap-uclamp-max=640 + thermal-cap-dwell-ms=30000 (keeps case safeguard without holding 43% for 2 min),
+    // and hosted 0115/0117/0122/0125/prox/baro + oneios-fault-around=8 (Boot 15k showed 5.1M TLB fills/30s with
+    // fault-around=0). Confirmed SM-S928 Takeover DRM also enables gpu-kgsl-ui-rb=1 and display-drm-gpu-blit=1 via
+    // xnuhost's host layer. Explicit xnuhost.conf or CLI settings always win.
     // env (2026-12-06, Boot11 S24 Ultra A/B proof): ONEIOS_CPU_FAST_FIRST=1 + ONEIOS_CPU_PIN_CORE_CTL=1 dropped first
     // frame 79 s -> 44 s (-44%), host IRQ CPU 47-64% -> 12-25%, active scroll hit 45-49 fps (p50 10.5 ms), touch read
     // avg 48-86 us, Wi-Fi ring-full drops 4 -> 0. Explicit cpu-fast-first=0 / cpu-pin-core-ctl=0 or =0 env wins.
@@ -127,9 +128,9 @@ static TABLE: [HostDevice; 13] = [
             "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
-            "thermal-cap-uclamp-max=448",
-            "thermal-cap-dwell-ms=120000",
-            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-uclamp-max=640",
+            "thermal-cap-dwell-ms=30000",
+            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &["ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1"],
         takeover: true,
