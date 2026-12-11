@@ -280,6 +280,14 @@ jobs:
             external/virglrenderer
             external/XnuPrelink
           key: ci-refs-${{ needs.plan.outputs.refs_key }}
+      - name: Install Clang 19, lld and Meson for RADV
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq             clang-19 lld-19 llvm-19 meson ninja-build bison flex glslang-tools             patchelf libzstd-dev python3
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
+          pip install --break-system-packages meson mako pyyaml packaging
       - name: NDK 28.2.13676358, Rust targets and oneios-tool
         run: .github/scripts/setup-build.sh
       - name: Pinned references (virglrenderer for drm2kgsl, XnuPrelink for prelink kb)
@@ -293,6 +301,82 @@ jobs:
         run: runtime/package/test.sh
       - name: Stage both pinned kernels and the verified guest plug-ins
         run: .github/scripts/stage-release-runtime.sh out/ci-release-inputs
+      - name: Build and inject Xclipse 960 RADV GPU driver for m1s
+        run: |
+          set -euo pipefail
+          OUT="${{ github.workspace }}/out/radv-ios"
+          SRC="$OUT/mesa"
+          BUILD="$OUT/build"
+          mkdir -p "$OUT/dl"
+          wrap=external/mesa-droidvm/subprojects/libdrm.wrap
+          dir=$(sed -n 's/^directory = //p' "$wrap")
+          url=$(sed -n 's/^source_url = //p' "$wrap")
+          sum=$(sed -n 's/^source_hash = //p' "$wrap")
+          file="$OUT/dl/$(sed -n 's/^source_filename = //p' "$wrap")"
+          [ -f "$file" ] || curl -sSLfo "$file" "$url"
+          echo "$sum  $file" | sha256sum -c --quiet -
+          tar -C "$OUT" -xf "$file"
+          git clone -q external/mesa-droidvm "$SRC"
+          git -C "$SRC" checkout -q cecc0e96d7193c72356a31abb0cc589e4fc0415e
+          for p in "${{ github.workspace }}"/userland/metal-amd/patches/mesa/000[123467]*.patch; do
+            git -C "$SRC" apply "$p"
+          done
+          bash "${{ github.workspace }}/scripts/patch_radv.sh"
+          cat <<CROSS > "$OUT/ios-cross.txt"
+          [binaries]
+          c = 'clang'
+          cpp = 'clang++'
+          objc = 'clang'
+          ar = 'llvm-ar-19'
+          strip = 'llvm-strip-19'
+          pkg-config = '/usr/bin/false'
+          [host_machine]
+          system = 'darwin'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          [built-in options]
+          c_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '${{ github.workspace }}/out/radv-ios/iPhoneOS16.5.sdk', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          cpp_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '${{ github.workspace }}/out/radv-ios/iPhoneOS16.5.sdk', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          c_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '${{ github.workspace }}/out/radv-ios/iPhoneOS16.5.sdk', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          cpp_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '${{ github.workspace }}/out/radv-ios/iPhoneOS16.5.sdk', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          CROSS
+          [ -d "$OUT/iPhoneOS16.5.sdk" ] || { curl -sSLfo "$OUT/dl/iPhoneOS16.5.sdk.tar.xz" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" && tar -C "$OUT" -xf "$OUT/dl/iPhoneOS16.5.sdk.tar.xz"; }
+          meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
+            --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \
+            -Damdgpu-virtio=true -Dllvm=disabled -Damd-use-llvm=false \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
+            -Dgles1=disabled -Dgles2=disabled -Dzstd=disabled -Dexpat=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
+            -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
+          sed -i '/-fuse-ld=lld/ s|$| -Wl,-undefined,dynamic_lookup -Wl,-install_name,@loader_path/libvulkan_freedreno.dylib|' "$BUILD/build.ninja"
+          ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
+
+          B="out/ci-release-inputs/guest/lib/guest/24B156/OneiOSRadeonMetal.bundle"
+          rm -rf "$B" && mkdir -p "$B"
+          cp -R out/ci-release-inputs/guest/lib/guest/24B156/NativeAdrenoMetal.bundle/* "$B/"
+          cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan_freedreno.dylib"
+          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
+
+          cat <<'SHIM' > "$OUT/shim.c"
+          #include <dlfcn.h>
+          #include <objc/runtime.h>
+          __attribute__((constructor))
+          static void oneios_radeon_alias(void) {
+              dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
+              Class base = objc_getClass("NativeAdrenoMetalDevice");
+              if (base && !objc_getClass("OneiOSRadeonMetalDevice")) {
+                  Class sub = objc_allocateClassPair(base, "OneiOSRadeonMetalDevice", 0);
+                  if (sub) objc_registerClassPair(sub);
+              }
+          }
+          SHIM
+          clang -target arm64e-apple-ios16.5 -isysroot "$OUT/iPhoneOS16.5.sdk" -bundle \
+            -L"${{ github.workspace }}/out/ios27-tbd/usr/lib" -fuse-ld=lld \
+            -Wl,-install_name,@loader_path/OneiOSRadeonMetal \
+            "$OUT/shim.c" -lobjc -o "$B/OneiOSRadeonMetal" 
       - name: Package (refuses Apple files and what Android cannot load)
         run: tools/oneios-tool/target/release/oneios-tool build package "$VERSION"
       - name: The package's xnuhost and gpuctl have drm2kgsl
