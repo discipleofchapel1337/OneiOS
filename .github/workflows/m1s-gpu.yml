@@ -34,7 +34,11 @@ jobs:
           OUT="${{ github.workspace }}/out/radv-ios"
           SRC="$OUT/mesa"
           BUILD="$OUT/build"
-          mkdir -p "$OUT/dl"
+                    mkdir -p "$OUT/dl"
+          sdk_tar="$OUT/dl/iPhoneOS16.5.sdk.tar.xz"
+          [ -f "$sdk_tar" ] || curl -sSLfo "$sdk_tar" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -C "$OUT" -xf "$sdk_tar"
+          SDK="$OUT/iPhoneOS16.5.sdk" 
           wrap=external/mesa-droidvm/subprojects/libdrm.wrap
           dir=$(sed -n 's/^directory = //p' "$wrap")
           url=$(sed -n 's/^source_url = //p' "$wrap")
@@ -66,10 +70,10 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-target', 'arm64e-apple-darwin', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-I${{ github.workspace }}/out/ios27-tbd/usr/include']
-          cpp_args = ['-target', 'arm64e-apple-darwin', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-I${{ github.workspace }}/out/ios27-tbd/usr/include']
-          c_link_args = ['-target', 'arm64e-apple-darwin', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
-          cpp_link_args = ['-target', 'arm64e-apple-darwin', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          c_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
+          cpp_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong']
+          c_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
+          cpp_link_args = ['-target', 'arm64e-apple-ios16.5', '-isysroot', '$SDK', '-L${{ github.workspace }}/out/ios27-tbd/usr/lib', '-fuse-ld=lld']
           CROSS
           meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
             --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \
