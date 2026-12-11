@@ -82,7 +82,7 @@ jobs:
             -Dgles1=disabled -Dgles2=disabled -Dzstd=disabled -Dexpat=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
             -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
-          sed -i 's|^ LINK_ARGS = | LINK_ARGS = -Wl,-undefined,dynamic_lookup -Wl,-install_name,@loader_path/libvulkan_freedreno.dylib |' "$BUILD/build.ninja"
+          sed -i '/-fuse-ld=lld/ s|$| -Wl,-undefined,dynamic_lookup -Wl,-install_name,@loader_path/libvulkan_freedreno.dylib|' "$BUILD/build.ninja"
           ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
           mkdir -p out/artifact
           cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" out/artifact/
