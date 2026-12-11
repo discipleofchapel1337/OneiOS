@@ -10,53 +10,96 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore executable bits
         run: git grep -zIl -e '^#!' | xargs -0 -r chmod +x
-      - name: Install build tools (Xcode + Homebrew)
+      - name: Install build tools
         run: |
           set -euo pipefail
-          brew install ninja bison glslang uv
-          uv venv --python 3.12 "$RUNNER_TEMP/py"
-          uv pip install --python "$RUNNER_TEMP/py/bin/python" meson mako pyyaml packaging
-          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
-          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
-          min=${ver%.*}
-          [ -n "$min" ] || min=18.0
-          echo "IOS_SDK=$sdk" >> "$GITHUB_ENV"
-          echo "IOS_MIN=$min" >> "$GITHUB_ENV"
-          echo "IOS_TARGET=arm64e-apple-ios$min" >> "$GITHUB_ENV"
+          sudo add-apt-repository -y universe
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang-19 lld-19 llvm-19 ninja-build bison flex glslang-tools \
+            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config libblocksruntime-dev uuid-dev libssl-dev cmake
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
+          pip install --break-system-packages meson mako pyyaml packaging
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             tools/oneios-tool/target
-          key: oneios-tool-macos-${{ hashFiles('tools/oneios-tool/Cargo.lock') }}
-      - name: Build oneios-tool
+            out/ios-toolchain
+          key: oneios-tool-ld64-v2-${{ hashFiles('tools/oneios-tool/Cargo.lock') }}
+      - name: Build oneios-tool and Apple ld64 + codesign_allocate
         run: |
           set -euo pipefail
           cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
-      - name: Fetch mesa-droidvm
-        run: scripts/setup/get-references.sh mesa-droidvm
+          PREFIX="${{ github.workspace }}/out/ios-toolchain"
+          if [ ! -x "$PREFIX/cctools/bin/ld" ] || [ ! -x "$PREFIX/cctools/bin/codesign_allocate" ]; then
+            mkdir -p "$PREFIX/src"
+            if [ ! -f "$PREFIX/lib/libtapi.so" ]; then
+              rm -rf "$PREFIX/src/apple-libtapi"
+              git init -q "$PREFIX/src/apple-libtapi"
+              git -C "$PREFIX/src/apple-libtapi" fetch -q --depth 1 https://github.com/tpoechtrager/apple-libtapi.git 2a5705470a92691520fa2ff589482ea6c4039740
+              git -C "$PREFIX/src/apple-libtapi" checkout -q FETCH_HEAD
+              (cd "$PREFIX/src/apple-libtapi" && INSTALLPREFIX="$PREFIX" JOBS=4 CC=clang CXX=clang++ ./build.sh && INSTALLPREFIX="$PREFIX" ./install.sh)
+            fi
+            rm -rf "$PREFIX/src/cctools-port"
+            git init -q "$PREFIX/src/cctools-port"
+            git -C "$PREFIX/src/cctools-port" fetch -q --depth 1 https://github.com/tpoechtrager/cctools-port.git 3e694ee7393af2a4ce8bd6e7dae28fe37450aa87
+            git -C "$PREFIX/src/cctools-port" checkout -q FETCH_HEAD
+            cd "$PREFIX/src/cctools-port/cctools"
+            # Stub out optional passes that require libdispatch blocks
+            python3 - <<'PY'
+from pathlib import Path
+for rel, ns, fn in [
+    ("ld64/src/ld/passes/code_dedup.cpp", "dedup", "void doPass(const Options& opts, ld::Internal& state) {}"),
+    ("ld64/src/ld/passes/order.cpp", "order", "void doPass(const Options& opts, ld::Internal& state) {}"),
+]:
+    fp = Path(rel)
+    if fp.exists():
+        fp.write_text(f'#include "Options.h"\n#include "ld.hpp"\nnamespace ld {{ namespace passes {{ namespace {ns} {{ {fn} }} }} }}\n')
+PY
+            sed -i 's/.*Required library lib.*/echo skipping/' configure
+            ac_cv_search_dispatch_once="none required" ac_cv_lib_dispatch_dispatch_once=yes \
+              CC=clang CXX=clang++ LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
+              ./configure --prefix="$PREFIX/cctools" --with-libtapi="$PREFIX"
+            make -j4 && make install
+            for f in "$PREFIX"/cctools/bin/*; do
+              patchelf --print-rpath "$f" >/dev/null 2>&1 && patchelf --set-rpath '$ORIGIN/../../lib' "$f" || true
+            done
+            "$PREFIX/cctools/bin/ld" -v 2>&1 | grep -q 'TAPI support'
+          fi
+      - name: Fetch mesa-droidvm and iPhoneOS16.5.sdk
+        run: |
+          set -euo pipefail
+          scripts/setup/get-references.sh mesa-droidvm
+          OUT="${{ github.workspace }}/out/radv-ios"
+          mkdir -p "$OUT/dl"
+          curl -sSLfo "$OUT/dl/iPhoneOS16.5.sdk.tar.xz" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -C "$OUT" -xf "$OUT/dl/iPhoneOS16.5.sdk.tar.xz"
       - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS
         run: |
           set -euo pipefail
           OUT="${{ github.workspace }}/out/radv-ios"
           SRC="$OUT/mesa"
           BUILD="$OUT/build"
-          mkdir -p "$OUT/dl"
+          SDK="$OUT/iPhoneOS16.5.sdk"
+          export IOS_SDK="$SDK"
+          export IOS_MIN="27.0"
+          export IOS_TARGET="arm64e-apple-ios27.0"
           wrap=external/mesa-droidvm/subprojects/libdrm.wrap
           dir=$(sed -n 's/^directory = //p' "$wrap")
           url=$(sed -n 's/^source_url = //p' "$wrap")
           sum=$(sed -n 's/^source_hash = //p' "$wrap")
           file="$OUT/dl/$(sed -n 's/^source_filename = //p' "$wrap")"
           curl -sSLfo "$file" "$url"
-          echo "$sum  $file" | shasum -a 256 -c -
+          echo "$sum  $file" | sha256sum -c --quiet -
           tar -C "$OUT" -xf "$file"
           git clone -q external/mesa-droidvm "$SRC"
           git -C "$SRC" checkout -q cecc0e96d7193c72356a31abb0cc589e4fc0415e
@@ -64,17 +107,13 @@ jobs:
             git -C "$SRC" apply "$p"
           done
           bash "${{ github.workspace }}/scripts/patch_radv.sh"
-          CC=$(xcrun --sdk iphoneos --find clang)
-          CXX=$(xcrun --sdk iphoneos --find clang++)
-          AR=$(xcrun --sdk iphoneos --find ar)
-          STRIP=$(xcrun --sdk iphoneos --find strip)
           cat <<CROSS > "$OUT/ios-cross.txt"
           [binaries]
-          c = '$CC'
-          cpp = '$CXX'
-          objc = '$CC'
-          ar = '$AR'
-          strip = '$STRIP'
+          c = '${{ github.workspace }}/scripts/ios/ios-clang'
+          cpp = '${{ github.workspace }}/scripts/ios/ios-clang++'
+          objc = '${{ github.workspace }}/scripts/ios/ios-clang'
+          ar = 'llvm-ar-19'
+          strip = 'llvm-strip-19'
           pkg-config = '/usr/bin/false'
           [host_machine]
           system = 'darwin'
@@ -84,10 +123,10 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
-          cpp_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
-          c_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
-          cpp_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
+          c_args = ['-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          cpp_args = ['-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          c_link_args = ['-Wl,-undefined,dynamic_lookup']
+          cpp_link_args = ['-Wl,-undefined,dynamic_lookup']
           CROSS
           meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
             --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \
@@ -96,19 +135,22 @@ jobs:
             -Dgles1=disabled -Dgles2=disabled -Dzstd=disabled -Dexpat=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
             -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
-          sed -i '' 's|-install_name,@rpath/libvulkan_radeon.dylib|-install_name,@loader_path/libvulkan.dylib|g' "$BUILD/build.ninja" || true
+          sed -i 's|-install_name,@rpath/libvulkan_radeon.dylib|-install_name,@loader_path/libvulkan.dylib|g' "$BUILD/build.ninja" || true
           ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
       - name: Build OneiOSRadeonMetal shim and pack gpuaddon
         run: |
           set -euo pipefail
           OUT="${{ github.workspace }}/out/radv-ios"
+          SDK="$OUT/iPhoneOS16.5.sdk"
           TOOL="${{ github.workspace }}/tools/oneios-tool/target/release/oneios-tool"
-          export IOS_CODESIGN_ALLOCATE=$(xcrun --sdk iphoneos --find codesign_allocate)
-          CC=$(xcrun --sdk iphoneos --find clang)
+          export IOS_SDK="$SDK"
+          export IOS_MIN="27.0"
+          export IOS_TARGET="arm64e-apple-ios27.0"
+          export IOS_CODESIGN_ALLOCATE="${{ github.workspace }}/out/ios-toolchain/cctools/bin/codesign_allocate"
 
           mkdir -p out/rt0172 out/artifact
           curl -sSLfo out/rt0172/rt.tar.zst "https://github.com/akshaynexus/OneiOS/releases/download/v0.1.72/oneios-runtime-0.1.72-arm64.tar.zst"
-          zstd -dc out/rt0172/rt.tar.zst | tar -C out/rt0172 -xf - lib/guest/24B156/NativeAdrenoMetal.bundle
+          tar -I zstd -C out/rt0172 --wildcards -xf out/rt0172/rt.tar.zst '*NativeAdrenoMetal.bundle*'
           B=out/artifact/OneiOSRadeonMetal.bundle
           cp -R out/rt0172/lib/guest/24B156/NativeAdrenoMetal.bundle "$B"
 
@@ -125,19 +167,19 @@ jobs:
               }
           }
           SHIM
-          "$CC" -arch arm64e -miphoneos-version-min="$IOS_MIN" -isysroot "$IOS_SDK" -bundle \
+          "${{ github.workspace }}/scripts/ios/ios-clang" -bundle \
             -Wl,-install_name,@loader_path/OneiOSRadeonMetal \
             out/radv-ios/shim.c -lobjc -o "$B/OneiOSRadeonMetal"
 
           cp "$OUT/build/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan.dylib"
           cp "$OUT/build/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan.1.dylib"
           cp "$OUT/build/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan_freedreno.dylib"
-          sed -i '' 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
+          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
 
           printf "*\n" > "$B/OneiOSRadeonMetal.clients"
           printf "*\n" > "$B/NativeAdrenoMetal.clients"
           "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan.dylib" "$B/libvulkan.1.dylib" "$B/libvulkan_freedreno.dylib"
-          otool -hv "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan.dylib"
+          llvm-otool-19 -hv "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan.dylib"
           "$TOOL" ios addon out/artifact/OneiOSRadeonMetal.gpuaddon --metal "$B"
           ls -lh out/artifact/ out/artifact/OneiOSRadeonMetal.bundle/
           cat out/artifact/OneiOSRadeonMetal.gpuaddon.cdhashes
