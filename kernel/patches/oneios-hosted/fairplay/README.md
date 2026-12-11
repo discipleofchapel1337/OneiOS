@@ -139,7 +139,9 @@ relays the not-implemented surface to user space and returns defined codes for s
 
 A call this bridge does not implement in software is handed to a registered user-space handler and its answer is
 returned. The handler is the FairPlay companion `tools/sapd/fairplay_serve.c` (`liboneios-fairplay.dylib`, injected
-into `fairplayd.H2`), which opens the service with the type `0x4f4e45` and gets `OneiOSFairPlayRelayUserClient`:
+into `fairplayd.H2`), which opens the service with the type `0x4f4e45` and gets the sandbox-allowed
+`com_apple_driver_FairPlayIOKitUserClient` (in relay mode, after verifying `kRelayEntitlement`; a custom class name
+`OneiOSFairPlayRelayUserClient` was denied by `fairplayd.H2`'s Protobox sandbox on live S24 Ultra `24B156` boots):
 
 | Selector | What |
 |---|---|

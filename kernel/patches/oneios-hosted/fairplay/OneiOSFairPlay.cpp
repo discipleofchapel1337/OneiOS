@@ -115,7 +115,7 @@
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void proc_selfname(char *buf, int size);
 // The relay's handler connection (defined with the other user clients below; the relay state points at it).
-class OneiOSFairPlayRelayUserClient;
+class FairPlayIOKitUserClient;
 extern "C" void oneios_late_init_fairplay(void) __asm__("__GLOBAL__sub_I_OneiOSFairPlay.cpp");
 
 namespace {
@@ -917,8 +917,8 @@ static uint32_t gRelayNextId = 1;
 static bool gRelayHandler;
 static uint32_t gRelayQueuedEvent;             // the event a "next" waits on (its address is the key)
 static volatile uint32_t gRelayLogged;
-static OneiOSFairPlayRelayUserClient *gRelayClient;   // the connection that registered: the only one that may
-                                                     // read requests, answer them or unregister
+static IOUserClient *gRelayClient;   // the connection that registered: the only one that may
+                                     // read requests, answer them or unregister
 
 void logRelay(const char *what, uint32_t selector, uint32_t id, size_t len)
 {
@@ -1161,11 +1161,65 @@ static void toHex(const uint8_t *b, size_t n, char *out)
 // arbitrates and the default is a one-line change.
 class FairPlayIOKitUserClient : public IOUserClient {
     OSDeclareDefaultStructors(FairPlayIOKitUserClient)
+    bool fIsRelay = false;
+    task_t fRelayTask = nullptr;   // the connecting task, kept for the entitlement check at registration
+    bool ownsRelay() {
+        IOLockLock(gRelayLock);
+        const bool mine = (gRelayClient == this);
+        IOLockUnlock(gRelayLock);
+        return mine;
+    }
+    void unregisterRelay() {
+        if (!fIsRelay || gRelayLock == nullptr) return;
+        IOLockLock(gRelayLock);
+        if (gRelayClient == this) {
+            gRelayClient = nullptr;
+            gRelayHandler = false;
+        }
+        IOLockUnlock(gRelayLock);
+    }
 public:
+    void enableRelay(task_t task) {
+        fIsRelay = true;
+        fRelayTask = task;
+    }
     virtual uint32_t ucSpellingIndex() const { return 0; }
-    IOReturn clientClose() override { terminate(); return kIOReturnSuccess; }
+    IOReturn clientClose() override {
+        unregisterRelay();
+        terminate();
+        return kIOReturnSuccess;
+    }
+    void stop(IOService *provider) override {
+        unregisterRelay();
+        IOUserClient::stop(provider);
+    }
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
                             OSObject *, void *) override {
+        if (fIsRelay) {
+            if (!args || gRelayLock == nullptr) return kIOReturnError;
+            switch (selector) {
+            case 0: {
+                if (fRelayTask == nullptr || !IOTaskHasEntitlement(fRelayTask, kRelayEntitlement)) {
+                    char name[32] = "";
+                    proc_selfname(name, sizeof name);
+                    IOLog("oneios-fairplay: relay registration refused: %s has no %s entitlement\n", name, kRelayEntitlement);
+                    return kIOReturnNotPermitted;
+                }
+                IOLockLock(gRelayLock);
+                if (gRelayClient != nullptr && gRelayClient != this) {
+                    IOLockUnlock(gRelayLock);
+                    return kIOReturnBusy;
+                }
+                gRelayClient = this;
+                gRelayHandler = true;
+                IOLockUnlock(gRelayLock);
+                return kIOReturnSuccess;
+            }
+            case 1: return ownsRelay() ? fairplayRelayNext(args) : kIOReturnNotAttached;
+            case 2: return ownsRelay() ? fairplayRelayAnswer(args) : kIOReturnNotAttached;
+            default: return kIOReturnBadArgument;
+            }
+        }
         IOReturn rc = kFairPlayUnsupported;
         if (!args) {
             rc = kIOReturnError;
@@ -1236,78 +1290,8 @@ void logFairPlayUCOpen(uint32_t index)
 //   opens `AvpFairPlayUserClient`).
 // Subclassing `FairPlayIOKit` means IOServiceMatching("com_apple_driver_FairPlayIOKit"),
 // IOServiceMatching("AvpFairPlayDriver"), AND IOServiceMatching("FairPlayIOKit") all match cleanly.
-// The handler's side of the relay (tools/sapd/fairplay_serve.c opens the service with kRelayType):
-//   0 register   no arguments; this client becomes the handler
-//   1 next       writes [u32 id][u32 selector][u32 len][bytes]; kIOReturnTimeout when nothing is queued
-//   2 answer     reads [u32 id][u32 status][u32 len][bytes]; kIOReturnNotFound for an answer that came late
-// It is OneiOS's own class, not one of the entitled Apple spellings: Apple's clients never see it.
-class OneiOSFairPlayRelayUserClient : public IOUserClient {
-    OSDeclareDefaultStructors(OneiOSFairPlayRelayUserClient)
-    task_t fRelayTask = nullptr;   // the connecting task, kept for the entitlement check at registration
-    // Only the connection that registered may read requests, answer them or unregister (a review finding: any
-    // connection could otherwise dequeue and answer). Registration itself is limited to the FairPlay daemons,
-    // which is where the companion runs.
-    bool ownsRelay() {
-        IOLockLock(gRelayLock);
-        const bool mine = (gRelayClient == this);
-        IOLockUnlock(gRelayLock);
-        return mine;
-    }
-    void unregister() {
-        if (gRelayLock == nullptr) return;
-        IOLockLock(gRelayLock);
-        if (gRelayClient == this) {
-            gRelayClient = nullptr;
-            gRelayHandler = false;
-        }
-        IOLockUnlock(gRelayLock);
-    }
-public:
-    bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) override {
-        const bool ok = IOUserClient::initWithTask(owningTask, securityID, type, properties);
-        fRelayTask = ok ? owningTask : nullptr;
-        return ok;
-    }
-    IOReturn clientClose() override {
-        unregister();
-        terminate();
-        return kIOReturnSuccess;
-    }
-    void stop(IOService *provider) override {
-        unregister();
-        IOUserClient::stop(provider);
-    }
-    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
-                            OSObject *, void *) override {
-        if (!args || gRelayLock == nullptr) return kIOReturnError;
-        switch (selector) {
-        case 0: {
-            // The handler's identity is the task's entitlement, not its name: any process can call itself
-            // "fairplayd", while com.apple.private.FairPlayIOKitUserClient.access is embedded in fairplayd.H2's
-            // own entitlements (ABI-fairplayd.md section 2, [F]). A boot that cannot register says why.
-            if (fRelayTask == nullptr || !IOTaskHasEntitlement(fRelayTask, kRelayEntitlement)) {
-                char name[32] = "";
-                proc_selfname(name, sizeof name);
-                IOLog("oneios-fairplay: relay registration refused: %s has no %s entitlement\n", name, kRelayEntitlement);
-                return kIOReturnNotPermitted;
-            }
-            IOLockLock(gRelayLock);
-            if (gRelayClient != nullptr && gRelayClient != this) {
-                IOLockUnlock(gRelayLock);
-                return kIOReturnBusy;                     // another connection already serves the relay
-            }
-            gRelayClient = this;
-            gRelayHandler = true;
-            IOLockUnlock(gRelayLock);
-            return kIOReturnSuccess;
-        }
-        case 1: return ownsRelay() ? fairplayRelayNext(args) : kIOReturnNotAttached;
-        case 2: return ownsRelay() ? fairplayRelayAnswer(args) : kIOReturnNotAttached;
-        default: return kIOReturnBadArgument;
-        }
-    }
-};
-OSDefineMetaClassAndStructors(OneiOSFairPlayRelayUserClient, IOUserClient)
+// Relay connections (type == kRelayType) reuse the sandbox-allowed `FairPlayIOKitUserClient` leaf class with
+// `fIsRelay = true` after verifying `kRelayEntitlement`.
 
 class FairPlayIOKit : public IOService {
     OSDeclareDefaultStructors(FairPlayIOKit)
@@ -1325,16 +1309,22 @@ protected:
             return kIOReturnNotReady;
         }
         if (type == kRelayType) {
-            IOUserClient *relay = OSTypeAlloc(OneiOSFairPlayRelayUserClient);
+            // Serve the relay through the sandbox-allowed FairPlay user client class so fairplayd.H2's stock
+            // Protobox profile permits the open (`OneiOSFairPlayRelayUserClient` was denied by Protobox MACF
+            // on live S24 Ultra 24B156 boots), while enforcing the exact same entitlement and owner binding.
+            if (task == nullptr || !IOTaskHasEntitlement(task, kRelayEntitlement)) {
+                char name[32] = "";
+                proc_selfname(name, sizeof name);
+                IOLog("oneios-fairplay: relay open refused: %s has no %s entitlement\n", name, kRelayEntitlement);
+                return kIOReturnNotPermitted;
+            }
+            FairPlayIOKitUserClient *relay = allocateUserClient();
             if (!relay) return kIOReturnNoMemory;
+            relay->enableRelay(task);
             if (!relay->initWithTask(task, security, type, properties) || !relay->attach(this)) {
                 relay->release();
                 return kIOReturnError;
             }
-            // IOKit itself refuses the open for a task without this entitlement (IOUserClient.cpp reads
-            // kIOUserClientEntitlementsKey), so a connection that is not fairplayd never reaches the relay.
-            // IOKit reads this property by name (IOUserClient.cpp: gIOUserClientEntitlementsKey), so the
-            // C-string key is the same one; the value is stored as an OSString, which is what it casts for.
             relay->setProperty("IOUserClientEntitlements", kRelayEntitlement);
             if (!relay->start(this)) {
                 relay->detach(this);
