@@ -11,46 +11,63 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Clang 19, lld and Meson
+      - name: Restore executable bits
+        run: git grep -zIl -e '^#!' | xargs -0 -r chmod +x
+      - name: Install build tools
         run: |
           set -euo pipefail
+          sudo add-apt-repository -y universe
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             clang-19 lld-19 llvm-19 ninja-build bison flex glslang-tools \
-            patchelf libzstd-dev python3
+            patchelf libzstd-dev zstd python3 autoconf automake libtool pkg-config libdispatch-dev
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
           pip install --break-system-packages meson mako pyyaml packaging
-      - name: Fetch mesa-droidvm reference
+      - name: Build oneios-tool and codesign_allocate
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
+          mkdir -p out/cctools
+          git init -q out/cctools/src
+          git -C out/cctools/src fetch -q --depth 1 https://github.com/tpoechtrager/cctools-port.git 3e694ee7393af2a4ce8bd6e7dae28fe37450aa87
+          git -C out/cctools/src checkout -q FETCH_HEAD
+          cd out/cctools/src/cctools
+          sed -i 's/Required library libdispatch not installed/warning: skipping libdispatch/' configure || true
+          CC=clang CXX=clang++ ./configure --prefix="${{ github.workspace }}/out/cctools/inst" >/dev/null
+          make -C libstuff -j4 >/dev/null
+          make -C misc codesign_allocate -j4 >/dev/null
+          cp misc/codesign_allocate "${{ github.workspace }}/out/cctools/codesign_allocate"
+          "${{ github.workspace }}/out/cctools/codesign_allocate" -h || true
+      - name: Fetch mesa-droidvm and iPhoneOS16.5.sdk
         run: |
           set -euo pipefail
           scripts/setup/get-references.sh mesa-droidvm
-      - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS 27
+          OUT="${{ github.workspace }}/out/radv-ios"
+          mkdir -p "$OUT/dl"
+          curl -sSLfo "$OUT/dl/iPhoneOS16.5.sdk.tar.xz" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -C "$OUT" -xf "$OUT/dl/iPhoneOS16.5.sdk.tar.xz"
+      - name: Cross-build Mesa RADV (amdgpu-virtio) for arm64e iOS
         run: |
           set -euo pipefail
           OUT="${{ github.workspace }}/out/radv-ios"
           SRC="$OUT/mesa"
           BUILD="$OUT/build"
-                    mkdir -p "$OUT/dl"
-          sdk_tar="$OUT/dl/iPhoneOS16.5.sdk.tar.xz"
-          [ -f "$sdk_tar" ] || curl -sSLfo "$sdk_tar" "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
-          tar -C "$OUT" -xf "$sdk_tar"
-          SDK="$OUT/iPhoneOS16.5.sdk" 
+          SDK="$OUT/iPhoneOS16.5.sdk"
           wrap=external/mesa-droidvm/subprojects/libdrm.wrap
           dir=$(sed -n 's/^directory = //p' "$wrap")
           url=$(sed -n 's/^source_url = //p' "$wrap")
           sum=$(sed -n 's/^source_hash = //p' "$wrap")
           file="$OUT/dl/$(sed -n 's/^source_filename = //p' "$wrap")"
-          [ -f "$file" ] || curl -sSLfo "$file" "$url"
+          curl -sSLfo "$file" "$url"
           echo "$sum  $file" | sha256sum -c --quiet -
           tar -C "$OUT" -xf "$file"
           git clone -q external/mesa-droidvm "$SRC"
           git -C "$SRC" checkout -q cecc0e96d7193c72356a31abb0cc589e4fc0415e
           for p in "${{ github.workspace }}"/userland/metal-amd/patches/mesa/000[123467]*.patch; do
-            echo "Applying $p"
             git -C "$SRC" apply "$p"
           done
           python3 "${{ github.workspace }}/scripts/patch_radv.py"
@@ -84,13 +101,51 @@ jobs:
             -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
           sed -i '/-fuse-ld=lld/ s|$| -Wl,-undefined,dynamic_lookup -Wl,-install_name,@loader_path/libvulkan_freedreno.dylib|' "$BUILD/build.ninja"
           ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
-          mkdir -p out/artifact
-          cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" out/artifact/
-          ls -lh out/artifact/
+      - name: Build OneiOSRadeonMetal shim and pack gpuaddon
+        run: |
+          set -euo pipefail
+          OUT="${{ github.workspace }}/out/radv-ios"
+          SDK="$OUT/iPhoneOS16.5.sdk"
+          TOOL="${{ github.workspace }}/tools/oneios-tool/target/release/oneios-tool"
+          export IOS_CODESIGN_ALLOCATE="${{ github.workspace }}/out/cctools/codesign_allocate"
+
+          # Extract 24B156 NativeAdrenoMetal.bundle from v0.1.72 runtime
+          mkdir -p out/rt0172 out/artifact
+          curl -sSLfo out/rt0172/rt.tar.zst "https://github.com/akshaynexus/OneiOS/releases/download/v0.1.72/oneios-runtime-0.1.72-arm64.tar.zst"
+          tar -I zstd -C out/rt0172 -xf out/rt0172/rt.tar.zst ./lib/guest/24B156/NativeAdrenoMetal.bundle
+          B=out/artifact/OneiOSRadeonMetal.bundle
+          cp -R out/rt0172/lib/guest/24B156/NativeAdrenoMetal.bundle "$B"
+
+          # Compile 12-line OneiOSRadeonMetal MH_BUNDLE shim registering OneiOSRadeonMetalDevice -> NativeAdrenoMetalDevice
+          cat <<'SHIM' > out/radv-ios/shim.c
+          #include <dlfcn.h>
+          #include <objc/runtime.h>
+          __attribute__((constructor))
+          static void oneios_radeon_alias(void) {
+              dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
+              Class base = objc_getClass("NativeAdrenoMetalDevice");
+              if (base && !objc_getClass("OneiOSRadeonMetalDevice")) {
+                  Class sub = objc_allocateClassPair(base, "OneiOSRadeonMetalDevice", 0);
+                  if (sub) objc_registerClassPair(sub);
+              }
+          }
+          SHIM
+          clang -target arm64e-apple-ios16.5 -isysroot "$SDK" -bundle \
+            -L"${{ github.workspace }}/out/ios27-tbd/usr/lib" -fuse-ld=lld \
+            -Wl,-install_name,@loader_path/OneiOSRadeonMetal \
+            out/radv-ios/shim.c -lobjc -o "$B/OneiOSRadeonMetal"
+
+          cp "$OUT/build/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan_freedreno.dylib"
+          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
+
+          "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/libvulkan_freedreno.dylib"
+          "$TOOL" ios gpuaddon "$B" out/artifact/OneiOSRadeonMetal.gpuaddon
+          ls -lh out/artifact/ out/artifact/OneiOSRadeonMetal.bundle/
+          cat out/artifact/OneiOSRadeonMetal.gpuaddon.cdhashes || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: radv-m1s-arm64e
+          name: m1s-radeon-gpuaddon
           if-no-files-found: warn
           retention-days: 7
           path: out/artifact/
