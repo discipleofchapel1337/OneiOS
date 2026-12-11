@@ -63,7 +63,10 @@ pub fn apply(a: &Apply) -> Result<Applied> {
     if !root.is_image() && root.top.starts_with(&data.top) {
         bail!(Refused("--data must not contain --root".into()));
     }
-    std::fs::create_dir_all(&a.out).map_err(|e| anyhow::anyhow!("{}: {e}", a.out.display()))?;
+    let make_out = || std::fs::create_dir_all(&a.out).map_err(|e| anyhow::anyhow!("{}: {e}", a.out.display()));
+    if !a.options.camera_most_compatible {
+        make_out()?;
+    }
     // A run over trees an earlier run changed makes less itself (a directory is there already), but the image
     // build needs every owner: what the earlier manifest says of paths that still exist is carried over.
     let earlier = a.out.join("tweaks.manifest.json");
@@ -102,6 +105,10 @@ pub fn apply(a: &Apply) -> Result<Applied> {
         job::check()?;
         cx.set_tweak(name);
         tweak(&mut cx)?;
+        if name == "version" && a.options.camera_most_compatible {
+            // The version step preflights the requested camera format without writing either tree.
+            make_out()?;
+        }
     }
 
     let lines: Vec<String> = cx

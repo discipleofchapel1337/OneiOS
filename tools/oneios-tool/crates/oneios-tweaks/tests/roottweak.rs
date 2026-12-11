@@ -1086,6 +1086,49 @@ fn sealed_the_camera_plugin_goes_to_the_mediacapture_view() {
 }
 
 #[test]
+fn sealed_camera_compatible_format_seeds_only_a_missing_choice() {
+    const PATH: &str = "mobile/Library/Preferences/com.apple.camera.plist";
+    const FORMAT: &str = "CAMUserPreferenceCaptureEncodingBehavior";
+    const MIGRATION: &str = "CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade";
+    let mut c = Case::new("camera-format");
+    let file = c.data.join(PATH);
+    let folder = c.top.join("camera");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("H9ISP.mediacapture"), signed("com.oneios.H9ISP").0).unwrap();
+    let f = folder.to_str().unwrap();
+    c.apply_fails(&["--camera-plugin", f, "--camera-most-compatible"]); // fixture's unsupported 24A999 build
+    put(&c.root.join("System/Library/CoreServices/SystemVersion.plist"), &version_plist("24A446", "27.0.1"));
+    c.apply_fails(&["--camera-most-compatible"]);
+    c.apply_fails(&["--camera-plugin", f, "--camera-most-compatible", "--only", "version"]);
+    assert_eq!(fs::read_dir(&c.data).unwrap().count(), 0, "invalid flags must fail before modifying the Data tree");
+    assert!(!c.out.exists(), "invalid flags must not create output");
+    c.apply(&["--camera-plugin", f]);
+    assert!(!file.exists(), "normal image builds leave Camera formats alone");
+
+    let args = ["--camera-plugin", f, "--camera-most-compatible"];
+    c.apply(&args);
+    let fresh = read_plist(&c.data, PATH);
+    assert!(matches!(fresh.get(FORMAT), Some(P::Int(1))));
+
+    let mut prefs = P::dict();
+    prefs.set("UnrelatedCameraSetting", P::Bool(true));
+    fs::write(&file, plist::dumps_binary(&prefs).unwrap()).unwrap();
+    c.apply(&args);
+    let seeded = read_plist(&c.data, PATH);
+    assert!(matches!(seeded.get(FORMAT), Some(P::Int(1))));
+    assert!(matches!(seeded.get(MIGRATION), Some(P::Bool(true))));
+    assert!(matches!(seeded.get("UnrelatedCameraSetting"), Some(P::Bool(true))));
+    assert_eq!(str_of(&c.entry("data", PATH), "mode"), "0600");
+    let mut explicit = seeded;
+    explicit.set(FORMAT, P::Int(0));
+    explicit.set(MIGRATION, P::Bool(false));
+    let saved = plist::dumps_binary(&explicit).unwrap();
+    fs::write(&file, &saved).unwrap();
+    c.apply(&args);
+    assert_eq!(fs::read(&file).unwrap(), saved, "never rewrite an existing choice or migration marker");
+}
+
+#[test]
 fn sealed_the_app_cryptex_is_carried_on_the_data_volume() {
     let mut c = Case::new("appos");
     let appos = c.top.join("appos");

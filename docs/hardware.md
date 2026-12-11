@@ -3683,6 +3683,11 @@ guest still gets 0 periods, the capture line's `reads from the helper` and `no f
 
 ## 7. Camera (fable-camera, 2026-11-11; camera, 2026-11-12)
 
+If the vendor HAL explicitly rejects the selected preview stream configuration, the camera
+helper tries one smaller advertised size of the same aspect ratio on the same physical or logical
+camera. Malformed replies, camera-in-use, permission problems and transport errors do not change
+the mode. The preview fallback does not add an independent high-resolution still stream.
+
 Built on all three sides. **Where it broke (iOS's own log of the 2026-11-12 sessions): iOS's capture stack never used
 our camera.** CMCapture 27 probes for one of six camera driver classes, found none in 5 s ("Camera driver not
 started in time"), so its device vendor had no create function and every client got error -12786 and no camera;

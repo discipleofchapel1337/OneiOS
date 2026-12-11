@@ -16,6 +16,21 @@
 //! The parcels' layouts are functions over a [`Parcel`] (AParcel on Android, `tests::Fake` on a host, where they are
 //! tested); the binder calls and the buffers are Android's only (`ffi`).
 
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+enum CallFailure {
+    Transport,
+    Service { exception: i32, status: i32 },
+}
+
+#[cfg(any(target_os = "android", test))]
+fn preview_configuration_refused(failure: CallFailure) -> bool {
+    // AIDL EX_SERVICE_SPECIFIC with camera.common.Status ILLEGAL_ARGUMENT
+    // or OPERATION_NOT_SUPPORTED. Transport, permission and busy errors
+    // must not be turned into a mode retry.
+    matches!(failure, CallFailure::Service { exception: -8, status: 1 | 4 })
+}
+
 pub const PROVIDER: &str = "android.hardware.camera.provider.ICameraProvider";
 pub const DEVICE: &str = "android.hardware.camera.device.ICameraDevice";
 pub const SESSION: &str = "android.hardware.camera.device.ICameraDeviceSession";
@@ -749,6 +764,20 @@ mod ffi;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn preview_retry_only_matches_explicit_hal_configuration_refusal() {
+        for status in [1, 4] {
+            assert!(preview_configuration_refused(CallFailure::Service { exception: -8, status }));
+        }
+        for status in [0, 2, 3, 5, 6] {
+            assert!(!preview_configuration_refused(CallFailure::Service { exception: -8, status }));
+        }
+        for status in [1, 4] {
+            assert!(!preview_configuration_refused(CallFailure::Service { exception: -1, status }));
+        }
+        assert!(!preview_configuration_refused(CallFailure::Transport));
+    }
 
     /// A parcel of 4-byte words in memory: i32 one word, i64 two, a bool a word, a string or byte array its length
     /// and its bytes padded to a word, a descriptor a word.

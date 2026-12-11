@@ -253,7 +253,7 @@ What can go wrong, and what it means:
 | `ndk: openCamera failed ... status -10013 ERROR_PERMISSION_DENIED`, after 10 s | cameraserver could not ask system_server: expected in a session, not with One UI running |
 | `hal: no service android.hardware.camera.provider.ICameraProvider/internal/0` | another instance name on this build: `adb shell service list \| grep camera.provider` |
 | `hal: open: exception -8, camera status 2` | camera in use (One UI's Camera app, face unlock) |
-| `hal: configureStreams ... status 1` | the HAL refused the stream (size, usage or session parameters): send the `-v` output |
+| `hal: configureStreams ... status 1` or `4` | The HAL refused an advertised stream. The helper tries the largest smaller mode of the same aspect ratio on the same lens once, if one is advertised. If both modes fail, send the `-v` output. |
 | frames start, then `no frame arrived` with the hal back end | the HAL's calls back into camctl are refused: `adb shell su -c dmesg \| grep avc` |
 | `mean luma` near 0, `(black ...)` | the lens is covered, or the stream is not what it says |
 

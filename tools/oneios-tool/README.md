@@ -4126,7 +4126,7 @@ oneios-tool image tweaks boot-check --data DATA_VOLUME [--root OS_TREE] [--ignor
 
 `apply`'s options are `roottweak apply`'s (`--group`, `--no-group`, `--keep`, `--disable`, `--scale 2|3`, `--build`,
 `--any-version`, `--helpers`, `--metal-plugin`, `--metal-plugin-unchecked`, `--metal-client`, `--camera-plugin`,
-`--appos`, `--no-setup|migration|watchdogs|awake|coreanimation`, `--lighter-visuals`, `--plain-keybag`,
+`--camera-most-compatible`, `--appos`, `--no-setup|migration|watchdogs|awake|coreanimation`, `--lighter-visuals`, `--plain-keybag`,
 `--keep-recover-on-crash`, `--config`), a later one over an earlier one as argparse has it. `hook` reads what
 `image-hook` reads (`ONEIOS_HOOK_API` 1, `ONEIOS_OS_ROOT`, `ONEIOS_DATA`, `ONEIOS_OVERLAY`, `ONEIOS_OWNERS`,
 `ONEIOS_INFO`, `ONEIOS_BUILD`, `ONEIOS_SCALE`, `ONEIOS_HELPERS`, `ONEIOS_METAL_PLUGIN`, `ONEIOS_CAMERA_PLUGIN`,

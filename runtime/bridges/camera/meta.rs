@@ -363,6 +363,24 @@ impl CamInfo {
         best.or(fallback)
     }
 
+    /// One cheaper mode for the same lens and aspect ratio if the HAL refuses
+    /// the first advertised mode. Never silently switch lenses or crop the preview.
+    pub(crate) fn fallback_size(&self, width: i32, height: i32) -> Option<(i32, i32)> {
+        self.sizes
+            .iter()
+            .copied()
+            .filter(|&(w, h)| {
+                w > 0
+                    && h > 0
+                    && w < width
+                    && h < height
+                    && w & 1 == 0
+                    && h & 1 == 0
+                    && i64::from(w) * i64::from(height) == i64::from(h) * i64::from(width)
+            })
+            .max_by_key(|&(w, _)| w)
+    }
+
     /// The frame-rate range for `fps` (`cam_pick_fps`): a fixed range at the rate is best; then the nearest top rate,
     /// the narrower range first. None when the camera lists none.
     pub fn pick_fps(&self, fps: i32) -> Option<(i32, i32)> {
@@ -519,6 +537,8 @@ pub(crate) mod tests {
         assert_eq!(info.pick_size(1600, 900), Some((1280, 720))); // the same shape, not larger
         assert_eq!(info.pick_size(800, 800), Some((1920, 1080))); // no such shape: the largest that fits
         assert_eq!(info.pick_size(4000, 3000), Some((1440, 1080))); // never above the transport's limit
+        assert_eq!(info.fallback_size(1920, 1080), Some((1280, 720)));
+        assert_eq!(info.fallback_size(1280, 720), None); // don't substitute a 4:3 mode
         assert_eq!(info.pick_fps(30), Some((30, 30)));
         assert_eq!(info.pick_fps(60), Some((60, 60)));
         assert_eq!(info.pick_fps(25).map(|r| r.1), Some(24));

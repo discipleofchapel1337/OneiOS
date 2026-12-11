@@ -1798,6 +1798,14 @@ fn parse(args: &[String]) -> Result<Option<(Args, ImageKits, Option<String>, hos
             *slot = given;
         }
     }
+    if t_args.iter().any(|arg| arg == "--camera-most-compatible") {
+        if !camera || !tweaks {
+            return Err("--camera-most-compatible requires image tweaks and the camera plug-in".into());
+        }
+        if host_profile.as_ref().is_some_and(|p| !matches!(p.var("P_BUILD"), "24A446" | "24B156")) {
+            return Err("--camera-most-compatible is limited to the iOS 27 camera profiles (24A446 and 24B156)".into());
+        }
+    }
     if !camera {
         tweak.camera_plugin = None;
     } else if tweaks
@@ -1889,6 +1897,17 @@ mod tests {
                 .unwrap();
         assert_eq!((parsed.1.corefp, parsed.1.sapd), (None, None));
         assert_eq!(parsed.0.tweak.camera_plugin, None);
+        let base = [&profile[..], "--repo", &repo_text, "--tweak-arg", "--camera-most-compatible"];
+        let parsed = parse(&args(&base)).unwrap().unwrap();
+        assert_eq!(parsed.0.tweak.args, ["--camera-most-compatible"]);
+        for flag in ["--no-camera", "--no-tweaks"] {
+            let mut blocked = base.to_vec();
+            blocked.push(flag);
+            assert_eq!(
+                parse(&args(&blocked)).err().unwrap(),
+                "--camera-most-compatible requires image tweaks and the camera plug-in"
+            );
+        }
         let _ = std::fs::remove_dir_all(repo);
     }
 

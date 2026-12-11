@@ -74,6 +74,9 @@ pub struct ApplyArgs {
     /// the capture plug-in: the output of userland/camera/build.sh (H9ISP.mediacapture)
     #[arg(long = "camera-plugin", value_name = "DIR")]
     pub camera_plugin: Option<PathBuf>,
+    /// Seed Camera's Most Compatible format when the user has no saved choice.
+    #[arg(long)]
+    pub camera_most_compatible: bool,
     /// a built, signed Metal plugin bundle (NativeAdrenoMetal.bundle)
     #[arg(long = "metal-plugin", value_name = "BUNDLE")]
     pub metal_plugin: Option<String>,
@@ -145,6 +148,7 @@ impl ApplyArgs {
                 helpers: self.helpers.clone(),
                 metal_plugin: self.metal_plugin.clone(),
                 camera_plugin: self.camera_plugin.clone(),
+                camera_most_compatible: self.camera_most_compatible,
                 metal_plugin_unchecked: self.metal_plugin_unchecked,
                 metal_clients: self.metal_client.clone(),
                 appos: self.appos.clone(),

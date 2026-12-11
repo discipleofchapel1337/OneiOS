@@ -41,6 +41,7 @@ pub struct Options {
     pub helpers: Option<PathBuf>,
     pub metal_plugin: Option<String>,
     pub camera_plugin: Option<PathBuf>,
+    pub camera_most_compatible: bool,
     pub metal_plugin_unchecked: bool,
     pub metal_clients: Vec<String>,
     pub appos: Option<PathBuf>,
@@ -209,6 +210,25 @@ fn version(cx: &mut Context) -> Result<()> {
     let Some(build) = build else { bail!(Refused("SystemVersion.plist names no build; give --build".into())) };
     cx.build = build;
     let have = plist.get("ProductVersion");
+    if cx.o.camera_most_compatible {
+        if !matches!(
+            (cx.build.as_str(), have.and_then(P::as_str)),
+            ("24A446", Some("27.0.1")) | ("24B156", Some("27.2.1"))
+        ) {
+            bail!(Refused(
+                "--camera-most-compatible is limited to the iOS 27 camera profiles (24A446 and 24B156)".into()
+            ));
+        }
+        let Some(plugin) = camera_plugin_path(cx)? else {
+            bail!(Refused("--camera-most-compatible requires a guest camera plug-in".into()));
+        };
+        let bytes = std::fs::read(&plugin).with_context(|| plugin.display().to_string())?;
+        if !macho::is_macho(&bytes) {
+            bail!(Refused(format!("{}: not a Mach-O guest camera plug-in", plugin.display())));
+        }
+        macho::describe(&bytes).map_err(|e| Refused(format!("{}: {e}", plugin.display())))?;
+        read_camera_format(cx)?;
+    }
     let want = str_value(&cx.dev("device", "version"));
     let name = py(plist.get("ProductName"));
     // A build the device profile lists ([builds]: build -> ProductVersion, e.g. 24B156 27.2.1 beside the default
@@ -878,8 +898,23 @@ fn py_strip(s: &str) -> String {
     s.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)).to_string()
 }
 
-fn camera_plugin(cx: &mut Context) -> Result<()> {
+const CAMERA_PLUGIN_NAME: &str = "H9ISP.mediacapture";
+const CAMERA_PREFS: &str = "mobile/Library/Preferences/com.apple.camera.plist";
+
+fn camera_plugin_path(cx: &Context) -> Result<Option<PathBuf>> {
     let Some(source) = cx.o.camera_plugin.clone().filter(|s| !s.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let name = CAMERA_PLUGIN_NAME;
+    let host = if tree::is_dir(&source) { source.join(name) } else { source.clone() };
+    if host.file_name().and_then(|n| n.to_str()) != Some(name) || !tree::is_file(&host) {
+        bail!(Refused(format!("{}: no {name} (the output of userland/camera/build.sh)", source.display())));
+    }
+    Ok(Some(host))
+}
+
+fn camera_plugin(cx: &mut Context) -> Result<()> {
+    let Some(host) = camera_plugin_path(cx)? else {
         cx.say(
             "off",
             "camera plugin",
@@ -888,11 +923,7 @@ fn camera_plugin(cx: &mut Context) -> Result<()> {
         );
         return Ok(());
     };
-    let name = "H9ISP.mediacapture";
-    let host = if tree::is_dir(&source) { source.join(name) } else { source.clone() };
-    if host.file_name().and_then(|n| n.to_str()) != Some(name) || !tree::is_file(&host) {
-        bail!(Refused(format!("{}: no {name} (the output of userland/camera/build.sh)", source.display())));
-    }
+    let name = CAMERA_PLUGIN_NAME;
     let (on_data, base, guest) = if cx.rw {
         (false, "System/Library/MediaCapture".to_string(), "/System/Library/MediaCapture".to_string())
     } else {
@@ -925,6 +956,34 @@ fn camera_plugin(cx: &mut Context) -> Result<()> {
         if cx.rw { "" } else { "; shown over /System/Library/MediaCapture by the kernel (addon_mounts, hosted 0056)" }
     );
     cx.say("applied", "camera plugin", &note, None);
+    if cx.o.camera_most_compatible {
+        seed_camera_format(cx)?;
+    }
+    Ok(())
+}
+
+// CameraUI format selector values; use the guest preference rather than changing encoder capabilities.
+fn read_camera_format(cx: &Context) -> Result<P> {
+    let Some(prefs) = cx.data.read_plist(CAMERA_PREFS, Some(P::dict()))?.filter(P::is_dict) else {
+        bail!(Refused(format!("data:{CAMERA_PREFS}: not a dictionary")));
+    };
+    Ok(prefs)
+}
+
+fn seed_camera_format(cx: &mut Context) -> Result<()> {
+    let format = "CAMUserPreferenceCaptureEncodingBehavior";
+    let migration = "CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade";
+    let mut prefs = read_camera_format(cx)?;
+    if prefs.contains(format) {
+        cx.say("kept", "camera format", "existing Camera format preference", None);
+        return Ok(());
+    }
+    // Most Compatible (JPEG/H.264) leaves the hardware HEIC/HEVC encoders available.
+    prefs.set(format, P::Int(1));
+    // Do not let the first CameraUI launch migrate this seeded choice back to High Efficiency.
+    prefs.set(migration, P::Bool(true));
+    cx.data.write_plist(&mut cx.m, CAMERA_PREFS, &prefs, MOBILE, 0o600, true, Some(MOBILE))?;
+    cx.say("applied", "camera format", "Most Compatible (JPEG/H.264)", None);
     Ok(())
 }
 

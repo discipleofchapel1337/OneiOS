@@ -28,6 +28,8 @@ pub trait Backend: Send {
     /// The cameras, at most `max` (an errno on failure).
     fn list(&mut self, max: usize) -> Result<Vec<CamInfo>, i32>;
     /// Opens `camera` and streams `width` x `height` at `fps_lo`-`fps_hi` into `sink`.
+    /// A failed start must leave no active capture. EOPNOTSUPP means the stream
+    /// configuration was refused and one smaller, same-lens mode can be tried.
     fn start(
         &mut self,
         camera: &CamInfo,
@@ -285,13 +287,13 @@ impl Core {
             self.stop();
         }
         let fps = if fps == 0 { 30 } else { fps };
-        let camera = self.cameras[index].clone();
+        let camera = self.cameras.get(index).ok_or(libc::ENODEV)?.clone();
         let Some((w, h)) = camera.pick_size(width, height) else {
             cam_log!("camera {} has no picture size within {}x{}", camera.id, OC_MAX_WIDTH, OC_MAX_HEIGHT);
             return Err(libc::ENOENT);
         };
         let (lo, hi) = camera.pick_fps(fps).unwrap_or((fps, fps));
-        (self.camera, self.width, self.height, self.fps) = (Some(index), w, h, hi);
+        (self.camera, self.width, self.height, self.fps) = (None, 0, 0, 0);
         {
             let mut s = self.stream.lock();
             (s.role, s.orientation, s.fps) = (camera.role, camera.orientation as u32, hi as u32);
@@ -300,12 +302,25 @@ impl Core {
         }
         self.running = true;
         let sink: Arc<dyn FrameSink> = self.stream.clone();
-        if let Err(e) = self.backend.start(&camera, w, h, lo, hi, sink) {
+        let name = self.backend.name();
+        let attempt = self.backend.start(&camera, w, h, lo, hi, Arc::clone(&sink));
+        let (attempt, w, h) =
+            match (attempt, if attempt == Err(libc::EOPNOTSUPP) { camera.fallback_size(w, h) } else { None }) {
+                (Err(libc::EOPNOTSUPP), Some((smaller_w, smaller_h))) => {
+                    cam_log!(
+                        "{name}: camera {} refused {w}x{h}; retrying {smaller_w}x{smaller_h} on the same lens",
+                        camera.id
+                    );
+                    (self.backend.start(&camera, smaller_w, smaller_h, lo, hi, sink), smaller_w, smaller_h)
+                }
+                (result, _) => (result, w, h),
+            };
+        if let Err(e) = attempt {
             self.stream.lock().running = false;
             self.running = false;
             return Err(e);
         }
-        let name = self.backend.name();
+        (self.camera, self.width, self.height, self.fps) = (Some(index), w, h, hi);
         cam_log!("{name}: camera {} ({}) {w}x{h} at {lo}-{hi} fps", camera.id, camera.role.name());
         Ok(())
     }
@@ -606,6 +621,63 @@ mod tests {
         assert_eq!(core.set_torch(0, 0), Err(libc::EBUSY));
         assert_eq!(core.shutdown(), Ok(()));
         assert_eq!(core.torch_level, 0);
+    }
+
+    #[test]
+    fn unsupported_preview_mode_retries_one_smaller_same_lens_mode() {
+        type Attempt = (String, i32, i32, i32, i32);
+        struct Refusing {
+            attempts: Arc<Mutex<Vec<Attempt>>>,
+            first: i32,
+            second: Result<(), i32>,
+        }
+        impl Backend for Refusing {
+            fn name(&self) -> &'static str {
+                "refusing"
+            }
+            fn list(&mut self, max: usize) -> Result<Vec<CamInfo>, i32> {
+                TestBackend::default().list(max)
+            }
+            fn start(
+                &mut self,
+                c: &CamInfo,
+                w: i32,
+                h: i32,
+                lo: i32,
+                hi: i32,
+                _: Arc<dyn FrameSink>,
+            ) -> Result<(), i32> {
+                let mut attempts = self.attempts.lock().unwrap();
+                attempts.push((c.id.clone(), w, h, lo, hi));
+                if attempts.len() == 1 {
+                    Err(self.first)
+                } else {
+                    self.second
+                }
+            }
+            fn stop(&mut self) {}
+        }
+
+        for (first, second, second_attempt, expected) in [
+            (libc::EOPNOTSUPP, Ok(()), true, Ok(())),
+            (libc::EOPNOTSUPP, Err(libc::EIO), true, Err(libc::EIO)),
+            (libc::EACCES, Ok(()), false, Err(libc::EACCES)),
+            (libc::EBUSY, Ok(()), false, Err(libc::EBUSY)),
+        ] {
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let backend = Refusing { attempts: Arc::clone(&attempts), first, second };
+            let mut core = Core::with_backend(Box::new(backend), None, None).unwrap();
+            core.list().unwrap();
+            assert_eq!(core.start(core.find("front").unwrap(), 1920, 1080, 30), expected);
+            let original = ("1".into(), 1920, 1080, 30, 30);
+            let fallback = ("1".into(), 1280, 720, 30, 30);
+            assert_eq!(
+                *attempts.lock().unwrap(),
+                if second_attempt { vec![original, fallback] } else { vec![original] }
+            );
+            assert_eq!(core.running(), expected.is_ok());
+            assert_eq!((core.width(), core.height()), if expected.is_ok() { (1280, 720) } else { (0, 0) });
+        }
     }
 
     #[test]

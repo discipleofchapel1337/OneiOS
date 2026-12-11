@@ -274,6 +274,15 @@ impl Drop for Reply {
 
 /// A call (`call`): `fill` writes the arguments; the reply after its status was read (None on failure, said).
 fn call(binder: *mut AIBinder, method: u32, what: &str, fill: impl FnOnce(&mut AParcelRef)) -> Option<Reply> {
+    call_with_status(binder, method, what, fill).ok()
+}
+
+fn call_with_status(
+    binder: *mut AIBinder,
+    method: u32,
+    what: &str,
+    fill: impl FnOnce(&mut AParcelRef),
+) -> Result<Reply, CallFailure> {
     let (mut input, mut output) = (null_mut(), null_mut());
     // SAFETY: a live binder; the parcels are the NDK's (transact takes `input`; `output` is ours to delete).
     let mut rc = unsafe { AIBinder_prepareTransaction(binder, &mut input) };
@@ -288,29 +297,26 @@ fn call(binder: *mut AIBinder, method: u32, what: &str, fill: impl FnOnce(&mut A
             // SAFETY: a parcel transact did not take.
             unsafe { AParcel_delete(input) };
         }
-        return None;
+        return Err(CallFailure::Transport);
     }
     let reply = Reply(AParcelRef(output));
     let mut status = null_mut();
     // SAFETY: the reply parcel; the status is deleted below.
     if unsafe { AParcel_readStatusHeader(output, &mut status) } != STATUS_OK || status.is_null() {
         cam_log!("hal: {what}: no status in the reply");
-        return None;
+        return Err(CallFailure::Transport);
     }
     // SAFETY: the status read above, deleted once.
     unsafe {
-        let good = AStatus_isOk(status);
-        if !good {
-            // The HAL's errors are service-specific (camera/common Status): 1 illegal argument, 2 camera in use, 3 too
-            // many cameras in use, 4 operation not supported, 5 camera disconnected, 6 internal error.
-            cam_log!(
-                "hal: {what}: exception {}, camera status {}",
-                AStatus_getExceptionCode(status),
-                AStatus_getServiceSpecificError(status)
-            );
+        if AStatus_isOk(status) {
+            AStatus_delete(status);
+            return Ok(reply);
         }
+        let exception = AStatus_getExceptionCode(status);
+        let code = AStatus_getServiceSpecificError(status);
         AStatus_delete(status);
-        good.then_some(reply)
+        cam_log!("hal: {what}: exception {exception}, camera status {code}");
+        Err(CallFailure::Service { exception, status: code })
     }
 }
 
@@ -770,9 +776,16 @@ impl HalBackend {
             (st.width as i32, st.height as i32)
         };
         let physical_id = if !camera.parent.is_empty() { camera.id.as_str() } else { "" };
-        let reply =
-            call(session, SESSION_CONFIGURE_STREAMS, step, |p| write_configuration_for(p, width, height, physical_id))
-                .ok_or(step)?;
+        let reply = call_with_status(session, SESSION_CONFIGURE_STREAMS, step, |p| {
+            write_configuration_for(p, width, height, physical_id)
+        })
+        .map_err(|failure| {
+            if preview_configuration_refused(failure) {
+                "unsupported stream configuration"
+            } else {
+                step
+            }
+        })?;
         let Some(hal) = read_hal_stream(&mut AParcelRef(reply.0 .0)) else {
             cam_log!("hal: configureStreams: the answer could not be read");
             return Err(step);
@@ -990,7 +1003,7 @@ impl Backend for HalBackend {
         cam_log!("hal: camera {}: {failed} failed", camera.id);
         stream().sink = None;
         self.teardown();
-        Err(libc::EIO)
+        Err(if failed == "unsupported stream configuration" { libc::EOPNOTSUPP } else { libc::EIO })
     }
 
     fn stop(&mut self) {

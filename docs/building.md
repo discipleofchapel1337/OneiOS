@@ -120,6 +120,11 @@ each path with git, the `app/` submodule's paths with that submodule's git.
 
 ## 1. The iOS 27 image set
 
+For a fresh 24A446 or 24B156 image on which HEIC/HEVC Camera capture is not usable, add
+`--tweak-arg --camera-most-compatible` to the normal `oneios-tool build image` command. The camera plug-in
+and tweaks must be enabled. This seeds JPEG/H.264 only if Camera has no saved format; it neither disables the
+hardware encoder nor repairs preview. See [the userland tweak](userland.md#1-how-to-run-it).
+
 ```sh
 # The default hosted target; use ios-27.0.1-iPhone18,2.toml explicitly for 24A446.
 P='profiles/ios-27.2.1-iPhone18,2.toml'
