@@ -27,6 +27,23 @@ What is here:
 | `bridge/src/census.rs` | A library's census: every kernel and the library's vertex/fragment pairs made into pipeline states |
 | `bridge/src/bin/m2v-rt-check.rs` | A lasting tool for the build laptop: the floor check, one compute dispatch, the census |
 
+## Large render constants (Flocon wallpapers)
+
+Patch 0010 routes large indexed tables to the constant blob. In identity render stages, however,
+the old backing was a shader-private array limited to 64 KiB. Flocon has tables around 192 KiB.
+Patch 0036 uses one immutable Vulkan buffer per affected vertex or fragment stage and retains
+it with the render pipeline until queued work retires. The shader checks offsets against the
+padded buffer size; the buffer is uploaded at pipeline creation, not per draw or per invocation.
+The 64 KiB private limit and existing compute behavior are unchanged. The separate render buffer
+path is capped at 1 MiB per stage. No wallpaper or watchdog settings are changed.
+
+`oneios-tool build guest metal-rt test` runs the runtime unit tests and the targeted translator
+regression. The latter requires `llvm-as` and `spirv-val` and fails if they are missing.
+It assembles Flocon-sized tables for both stages, verifies descriptor-free SPIR-V, and
+round-trips the pipeline cache. The runtime test checks allocation sizes and padding.
+On device, verify that Flocon compiles and draws through lock/wake before attributing any temperature or
+frame-rate improvement to the change.
+
 ## Milestone 2: no Vulkan loader on iOS (done, tested on the laptop)
 
 iOS has no Khronos loader. rt's `Instance::new` and `Instance::with_drivers` both load a loader

@@ -824,6 +824,16 @@ fn rt_test(work: &Path, source: &Path, jobs: usize) -> Result<()> {
             .args(["test", "-p", "metal2vulkan-runtime", "--lib", "--jobs"])
             .arg(jobs.to_string()),
         "metal2vulkan-rt unit tests",
+    )?;
+    job::step("Metal RT render-constant regression");
+    checked(
+        Command::new("cargo")
+            .current_dir(source)
+            .env("CARGO_TARGET_DIR", work.join("target"))
+            .env("ONEIOS_REQUIRE_RENDER_TEST_TOOLS", "1")
+            .args(["test", "-p", "metal2vulkan", "--test", "render_constants", "--jobs"])
+            .arg(jobs.to_string()),
+        "metal2vulkan-rt render-constant regression",
     )
 }
 
