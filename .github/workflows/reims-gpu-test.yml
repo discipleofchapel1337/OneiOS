@@ -71,13 +71,9 @@ jobs:
             *) min=${ver%.*}; [ -n "$min" ] || min=26.0 ;;
           esac
           cd idroid
+          echo "iOS SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
           if ! IOS_MIN="$min" scripts/build-gpu.sh bundle; then
-            for f in build/gpu/bundle/obj/*.log; do
-              if grep -q " error: " "$f"; then
-                echo "=== $f ==="
-                grep -C 3 " error: " "$f"
-              fi
-            done
+            grep -h " error: " build/gpu/bundle/obj/*.log
             exit 1
           fi
           ls -lh build/gpu/bundle/reims-graphics.bundle/
