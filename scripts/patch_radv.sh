@@ -117,6 +117,8 @@ drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
    d->device.bustype = DRM_BUS_PCI;
    d->device.businfo.pci = &d->bus;
    d->device.deviceinfo.pci = &d->info;
+   d->info.vendor_id = 0x1002;
+   d->info.device_id = 0x73a0;
    memcpy(d->render, "/dev/null", 10);
    d->nodes[DRM_NODE_RENDER] = d->render;
    devices[0] = &d->device;
