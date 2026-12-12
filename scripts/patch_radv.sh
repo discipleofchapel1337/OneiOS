@@ -263,5 +263,134 @@ patch_file(
    }""",
 )
 
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      if (!ret && unfenced >= 0 && !for_submit)
+         ret = -EINVAL;   /* as DRM: a syncobj with no fence, and the caller would not wait for one */""",
+    """      if (!ret && unfenced >= 0 && !for_submit) {
+         dw_say(true, "vdrm-darwin: sync_wait EINVAL (unfenced=%d, flags=0x%x)", unfenced, flags);
+         ret = -EINVAL;
+      }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """   if (dst_point || src_point)
+      return -ENOTSUP;   /* no timelines */""",
+    """   if (dst_point || src_point) {
+      dw_say(true, "vdrm-darwin: sync_transfer ENOTSUP (dst_pt=%llu src_pt=%llu)", (unsigned long long)dst_point, (unsigned long long)src_point);
+      return -ENOTSUP;   /* no timelines */
+   }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      if (!s || s->state == DARWIN_SYNC_UNSIGNALED) {
+         pthread_mutex_unlock(&dw->lock);
+         return s ? -EINVAL : -ENOENT;
+      }""",
+    """      if (!s || s->state == DARWIN_SYNC_UNSIGNALED) {
+         dw_say(true, "vdrm-darwin: execbuf in_syncobj[%u] handle=%u %s", i, p->in_syncobjs[i].handle, s ? "UNSIGNALED" : "ENOENT");
+         pthread_mutex_unlock(&dw->lock);
+         return s ? -EINVAL : -ENOENT;
+      }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_device.c",
+    """VKAPI_ATTR VkResult VKAPI_CALL
+radv_CreateDevice(""",
+    """#ifdef __APPLE__
+#include <os/log.h>
+static PFN_vkQueueSubmit orig_QueueSubmit;
+static PFN_vkQueueSubmit2 orig_QueueSubmit2;
+static PFN_vkQueueWaitIdle orig_QueueWaitIdle;
+static PFN_vkDeviceWaitIdle orig_DeviceWaitIdle;
+static PFN_vkWaitForFences orig_WaitForFences;
+static PFN_vkWaitSemaphores orig_WaitSemaphores;
+static PFN_vkGetFenceStatus orig_GetFenceStatus;
+static PFN_vkGetSemaphoreCounterValue orig_GetSemaphoreCounterValue;
+static PFN_vkAllocateMemory orig_AllocateMemory;
+
+static VkResult VKAPI_CALL dbg_QueueSubmit(VkQueue q, uint32_t c, const VkSubmitInfo *p, VkFence f) {
+   VkResult r = orig_QueueSubmit(q, c, p, f);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: QueueSubmit -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_QueueSubmit2(VkQueue q, uint32_t c, const VkSubmitInfo2 *p, VkFence f) {
+   VkResult r = orig_QueueSubmit2(q, c, p, f);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: QueueSubmit2 -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_QueueWaitIdle(VkQueue q) {
+   VkResult r = orig_QueueWaitIdle(q);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: QueueWaitIdle -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_DeviceWaitIdle(VkDevice d) {
+   VkResult r = orig_DeviceWaitIdle(d);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: DeviceWaitIdle -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_WaitForFences(VkDevice d, uint32_t c, const VkFence *f, VkBool32 all, uint64_t t) {
+   VkResult r = orig_WaitForFences(d, c, f, all, t);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: WaitForFences -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_WaitSemaphores(VkDevice d, const VkSemaphoreWaitInfo *p, uint64_t t) {
+   VkResult r = orig_WaitSemaphores(d, p, t);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: WaitSemaphores -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_GetFenceStatus(VkDevice d, VkFence f) {
+   VkResult r = orig_GetFenceStatus(d, f);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: GetFenceStatus -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_GetSemaphoreCounterValue(VkDevice d, VkSemaphore s, uint64_t *v) {
+   VkResult r = orig_GetSemaphoreCounterValue(d, s, v);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: GetSemaphoreCounterValue -> %d", r);
+   return r;
+}
+static VkResult VKAPI_CALL dbg_AllocateMemory(VkDevice d, const VkMemoryAllocateInfo *p, const VkAllocationCallbacks *a, VkDeviceMemory *m) {
+   VkResult r = orig_AllocateMemory(d, p, a, m);
+   if (r < 0) os_log_error(OS_LOG_DEFAULT, "radv-dbg: AllocateMemory(size=%llu, type=%u) -> %d", (unsigned long long)p->allocationSize, p->memoryTypeIndex, r);
+   return r;
+}
+#endif
+
+VKAPI_ATTR VkResult VKAPI_CALL
+radv_CreateDevice(""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_device.c",
+    "   init_dispatch_tables(device, pdev);",
+    """   init_dispatch_tables(device, pdev);
+#ifdef __APPLE__
+   if (device->vk.dispatch_table.QueueSubmit && !orig_QueueSubmit) {
+      orig_QueueSubmit = device->vk.dispatch_table.QueueSubmit;
+      orig_QueueSubmit2 = device->vk.dispatch_table.QueueSubmit2;
+      orig_QueueWaitIdle = device->vk.dispatch_table.QueueWaitIdle;
+      orig_DeviceWaitIdle = device->vk.dispatch_table.DeviceWaitIdle;
+      orig_WaitForFences = device->vk.dispatch_table.WaitForFences;
+      orig_WaitSemaphores = device->vk.dispatch_table.WaitSemaphores;
+      orig_GetFenceStatus = device->vk.dispatch_table.GetFenceStatus;
+      orig_GetSemaphoreCounterValue = device->vk.dispatch_table.GetSemaphoreCounterValue;
+      orig_AllocateMemory = device->vk.dispatch_table.AllocateMemory;
+   }
+   if (device->vk.dispatch_table.QueueSubmit) device->vk.dispatch_table.QueueSubmit = dbg_QueueSubmit;
+   if (device->vk.dispatch_table.QueueSubmit2) device->vk.dispatch_table.QueueSubmit2 = dbg_QueueSubmit2;
+   if (device->vk.dispatch_table.QueueWaitIdle) device->vk.dispatch_table.QueueWaitIdle = dbg_QueueWaitIdle;
+   if (device->vk.dispatch_table.DeviceWaitIdle) device->vk.dispatch_table.DeviceWaitIdle = dbg_DeviceWaitIdle;
+   if (device->vk.dispatch_table.WaitForFences) device->vk.dispatch_table.WaitForFences = dbg_WaitForFences;
+   if (device->vk.dispatch_table.WaitSemaphores) device->vk.dispatch_table.WaitSemaphores = dbg_WaitSemaphores;
+   if (device->vk.dispatch_table.GetFenceStatus) device->vk.dispatch_table.GetFenceStatus = dbg_GetFenceStatus;
+   if (device->vk.dispatch_table.GetSemaphoreCounterValue) device->vk.dispatch_table.GetSemaphoreCounterValue = dbg_GetSemaphoreCounterValue;
+   if (device->vk.dispatch_table.AllocateMemory) device->vk.dispatch_table.AllocateMemory = dbg_AllocateMemory;
+#endif""",
+)
+
 # VK_ENTRY_WEAK kept as standard weak definition
 PY
