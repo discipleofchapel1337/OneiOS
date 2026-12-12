@@ -206,5 +206,62 @@ patch_file(
       };""",
 )
 
+
+patch_file(
+    "out/radv-ios/mesa/src/oneios/oneios_drm.c",
+    """int
+drmGetDeviceFromDevId(dev_t dev_id, uint32_t flags, drmDevicePtr *device)
+{
+   (void)dev_id;
+   (void)flags;
+   (void)device;
+   return -ENODEV;
+}""",
+    """int
+drmGetDeviceFromDevId(dev_t dev_id, uint32_t flags, drmDevicePtr *device)
+{
+   (void)flags;
+   if (!device)
+      return -EINVAL;
+   struct stat st;
+   if (stat("/dev/null", &st) != 0 || (dev_id != 0 && dev_id != st.st_rdev))
+      return -ENODEV;
+   struct oneios_drm_device *d = calloc(1, sizeof(*d));
+   if (!d)
+      return -ENOMEM;
+   d->device.nodes = d->nodes;
+   d->device.available_nodes = 1 << DRM_NODE_RENDER;
+   d->device.bustype = DRM_BUS_PCI;
+   d->device.businfo.pci = &d->bus;
+   d->device.deviceinfo.pci = &d->info;
+   d->info.vendor_id = 0x1002;
+   d->info.device_id = 0x73a0;
+   memcpy(d->render, "/dev/null", 10);
+   d->nodes[DRM_NODE_RENDER] = d->render;
+   *device = &d->device;
+   return 0;
+}""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_device.c",
+    "   radv_destroy_shader_arenas(device);",
+    "   if (device->shader_arenas.next)\n      radv_destroy_shader_arenas(device);",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_device.c",
+    """   /* VM_ALWAYS_VALID must be supported. */
+   if (!pdev->info.has_vm_always_valid) {
+      result = VK_ERROR_INITIALIZATION_FAILED;
+      goto fail;
+   }""",
+    """   /* VM_ALWAYS_VALID must be supported (except virtio on older amdgpu kernels). */
+   if (!pdev->info.has_vm_always_valid && !pdev->info.is_virtio) {
+      result = VK_ERROR_INITIALIZATION_FAILED;
+      goto fail;
+   }""",
+)
+
 # VK_ENTRY_WEAK kept as standard weak definition
 PY
