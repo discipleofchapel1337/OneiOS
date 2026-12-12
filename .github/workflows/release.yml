@@ -301,6 +301,8 @@ jobs:
         run: runtime/package/test.sh
       - name: Stage both pinned kernels and the verified guest plug-ins
         run: .github/scripts/stage-release-runtime.sh out/ci-release-inputs
+      - name: Fetch mesa-droidvm for RADV
+        run: scripts/setup/get-references.sh mesa-droidvm
       - name: Build and inject Xclipse 960 RADV GPU driver for m1s
         run: |
           set -euo pipefail
@@ -354,7 +356,37 @@ jobs:
           sed -i '/-fuse-ld=lld/ s|$| -Wl,-undefined,dynamic_lookup -Wl,-install_name,@loader_path/libvulkan_freedreno.dylib|' "$BUILD/build.ninja"
           ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
 
-          B="out/ci-release-inputs/guest/lib/guest/24B156/OneiOSRadeonMetal.bundle"
+          TOOL="${{ github.workspace }}/tools/oneios-tool/target/release/oneios-tool"
+          SRC_BUNDLE="out/ci-release-inputs/guest/lib/guest/NativeAdrenoMetal.bundle"
+          B="out/ci-release-inputs/guest/lib/guest/OneiOSRadeonMetal.bundle"
+          rm -rf "$B" && mkdir -p "$B"
+          cp -R "$SRC_BUNDLE"/* "$B/"
+          cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan_freedreno.dylib"
+          sed -i 's/NativeAdrenoMetal/OneiOSRadeonMetal/g' "$B/Info.plist"
+          echo "*" > "$B/OneiOSRadeonMetal.clients"
+          echo "*" > "$B/NativeAdrenoMetal.clients"
+
+          cat <<'SHIM' > "$OUT/shim.c"
+          #include <dlfcn.h>
+          #include <objc/runtime.h>
+          __attribute__((constructor))
+          static void oneios_radeon_alias(void) {
+              dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
+              Class base = objc_getClass("NativeAdrenoMetalDevice");
+              if (base && !objc_getClass("OneiOSRadeonMetalDevice")) {
+                  Class sub = objc_allocateClassPair(base, "OneiOSRadeonMetalDevice", 0);
+                  if (sub) objc_registerClassPair(sub);
+              }
+          }
+          SHIM
+          clang -target arm64e-apple-ios27.0 -isysroot "$OUT/iPhoneOS16.5.sdk" -bundle \
+            -L"${{ github.workspace }}/out/ios27-tbd/usr/lib" -fuse-ld=lld \
+            -Wl,-rpath,@loader_path \
+            -Wl,-install_name,@loader_path/OneiOSRadeonMetal \
+            "$OUT/shim.c" -lobjc -o "$B/OneiOSRadeonMetal"
+
+          "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan_freedreno.dylib"
+          "$TOOL" ios gpuaddon "$B" "out/ci-release-inputs/kernel/gpuaddon" 
           rm -rf "$B" && mkdir -p "$B"
           cp -R out/ci-release-inputs/guest/lib/guest/24B156/NativeAdrenoMetal.bundle/* "$B/"
           cp "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$B/libvulkan_freedreno.dylib"

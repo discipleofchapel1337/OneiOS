@@ -154,8 +154,8 @@ jobs:
           "$CC" -arch arm64e -miphoneos-version-min="$IOS_MIN" -isysroot "$IOS_SDK" -O2 -Wall -Wextra -Werror \
             -fobjc-arc -framework Foundation userland/helpers/oneios-oslog.m -o "$SVC/oneios/bin/oneios-oslog"
           printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' '<plist version="1.0"><dict><key>com.apple.private.security.no-container</key><true/></dict></plist>' > out/radv-ios/init.entitlements
-          "$TOOL" ios codesign --sign - --entitlements out/radv-ios/init.entitlements "$SVC/oneios/bin/oneios-init"
-          "$TOOL" ios codesign --sign - --entitlements userland/helpers/oneios-oslog.entitlements "$SVC/oneios/bin/oneios-oslog"
+          "$TOOL" ios codesign --sign - --pagesize 4096 --entitlements out/radv-ios/init.entitlements "$SVC/oneios/bin/oneios-init"
+          "$TOOL" ios codesign --sign - --pagesize 4096 --entitlements userland/helpers/oneios-oslog.entitlements "$SVC/oneios/bin/oneios-oslog"
           chmod 0755 "$SVC/oneios/bin/oneios-init" "$SVC/oneios/bin/oneios-oslog"
           printf "# oneios-oslog\narg=/private/var/oneios/bin/oneios-oslog\nkeepalive=1\nthrottle=5\nbootstrap=1\n" > "$SVC/oneios/services.d/oslog.conf"
           : > "$SVC/oneios/enabled/oslog"
