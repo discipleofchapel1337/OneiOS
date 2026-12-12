@@ -22,22 +22,44 @@ jobs:
           cd idroid
           scripts/gpu-sources.sh
 
+      - name: Patch RgfxIOSPrefix.h for iOS 26.5 SDK + skip watch/mac targets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("idroid/gpu/bundle/compat/RgfxIOSPrefix.h")
+          txt = p.read_text()
+          compat = """
+          typedef NSUInteger MTLStages;
+          typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
+              MTLForwardProgressUsageDefault = 0,
+          };
+          @interface MTLComputePipelineDescriptor (OneiOSCompat27)
+          @property (nonatomic) MTLForwardProgressUsage forwardProgressUsage;
+          @end
+          @class MTLTensorBufferAttachments;
+          @interface MTLTextureViewDescriptor (OneiOSCompat27)
+          @property (nonatomic) float minLOD;
+          @end
+          """
+          idx = txt.rfind("#endif")
+          p.write_text(txt[:idx] + compat + "\n#endif\n")
+
+          b = Path("idroid/scripts/build-gpu.sh")
+          bt = b.read_text()
+          marker = '    echo "built $B (wire $WIRE)"'
+          assert marker in bt
+          bt = bt.replace(marker, marker + '\n    return 0', 1)
+          b.write_text(bt)
+          PY
+
       - name: Build reims-graphics.bundle (arm64e iOS)
         run: |
           set -euo pipefail
-          ls -d /Applications/Xcode* || true
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
-          echo "iOS SDK version: $ver"
           cd idroid
           if ! IOS_MIN="$ver" scripts/build-gpu.sh bundle; then
             grep -h " error: " build/gpu/bundle/obj/*.log || true
-            echo "=== RgfxCommandObjects 6700-6712 ==="
-            sed -n '6700,6712p' work/src/reims-vgpu/guest/bundle/src/RgfxCommandObjects.mm || true
-            echo "=== RgfxMetalDevice+Unsupported 98-106 ==="
-            sed -n '98,106p' work/src/reims-vgpu/guest/bundle/src/RgfxMetalDevice+Unsupported.mm || true
-            echo "=== Compat files ==="
-            ls -la work/src/reims-vgpu/guest/bundle/src/*Compat* || true
             exit 1
           fi
           ls -lh build/gpu/bundle/reims-graphics.bundle/
