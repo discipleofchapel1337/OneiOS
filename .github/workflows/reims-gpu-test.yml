@@ -60,6 +60,7 @@ jobs:
           cd idroid
           if ! IOS_MIN="$ver" scripts/build-gpu.sh bundle; then
             grep -h " error: " build/gpu/bundle/obj/*.log || true
+            sed -n '6695,6715p' work/src/reims-vgpu/guest/bundle/src/RgfxCommandObjects.mm || true
             exit 1
           fi
           ls -lh build/gpu/bundle/reims-graphics.bundle/
