@@ -139,5 +139,72 @@ drmDevicesEqual(drmDevicePtr a, drmDevicePtr b)
 }""",
 )
 
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_physical_device.c",
+    "      .timelineSemaphore = pdev->info.has_timeline_syncobj,",
+    "      .timelineSemaphore = true,",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_physical_device.c",
+    """   if (gtt_size > 0) {
+      gart_index = pdev->memory_properties.memoryHeapCount++;
+      pdev->heaps |= RADV_HEAP_GTT;
+      pdev->memory_properties.memoryHeaps[gart_index] = (VkMemoryHeap){
+         .size = gtt_size,
+         .flags = 0,
+      };
+   }""",
+    """   if (gtt_size > 0) {
+      gart_index = pdev->memory_properties.memoryHeapCount++;
+      pdev->heaps |= RADV_HEAP_GTT;
+      pdev->memory_properties.memoryHeaps[gart_index] = (VkMemoryHeap){
+         .size = gtt_size,
+         .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+      };
+   }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_physical_device.c",
+    """   if (gart_index >= 0) {
+      pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
+      pdev->memory_flags[type_count] = RADEON_FLAG_GTT_WC | RADEON_FLAG_CPU_ACCESS;
+      pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
+         .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+         .heapIndex = gart_index,
+      };
+   }""",
+    """   if (gart_index >= 0) {
+      pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
+      pdev->memory_flags[type_count] = RADEON_FLAG_GTT_WC | RADEON_FLAG_CPU_ACCESS;
+      pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
+         .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+         .heapIndex = gart_index,
+      };
+   }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/amd/vulkan/radv_physical_device.c",
+    """   if (gart_index >= 0) {
+      pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
+      pdev->memory_flags[type_count] = RADEON_FLAG_CPU_ACCESS;
+      pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
+         .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                          VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+         .heapIndex = gart_index,
+      };""",
+    """   if (gart_index >= 0) {
+      pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
+      pdev->memory_flags[type_count] = RADEON_FLAG_CPU_ACCESS;
+      pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
+         .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                          VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+         .heapIndex = gart_index,
+      };""",
+)
+
 # VK_ENTRY_WEAK kept as standard weak definition
 PY
