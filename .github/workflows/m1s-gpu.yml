@@ -86,8 +86,8 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
-          cpp_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          c_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-D__builtin_aarch64_get_fpcr()=0', '-D__builtin_aarch64_set_fpcr(x)=((void)(x))', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          cpp_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-D__builtin_aarch64_get_fpcr()=0', '-D__builtin_aarch64_set_fpcr(x)=((void)(x))', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
           c_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
           cpp_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
           CROSS
