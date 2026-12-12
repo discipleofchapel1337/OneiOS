@@ -87,6 +87,12 @@ if compat.exists():
 COMPAT
           if ! IOS_MIN="$min" scripts/build-gpu.sh bundle; then
             grep -h " error: " build/gpu/bundle/obj/*.log
+            echo "--- RgfxCommandObjects 6700-6712 ---"
+            sed -n '6700,6712p' work/src/reims-vgpu/guest/bundle/src/RgfxCommandObjects.mm || true
+            echo "--- RgfxMetalDevice+Unsupported 98-106 ---"
+            sed -n '98,106p' work/src/reims-vgpu/guest/bundle/src/RgfxMetalDevice+Unsupported.mm || true
+            echo "--- Compat files ---"
+            ls -la work/src/reims-vgpu/guest/bundle/src/*Compat* || true
             exit 1
           fi
           ls -lh build/gpu/bundle/reims-graphics.bundle/
