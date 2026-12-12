@@ -91,7 +91,7 @@ print("patched amdgpu_virtio_bo.c")
 patch_file(
     "out/radv-ios/mesa/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c",
     "   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
-    "#ifdef HAVE_VDRM_DARWIN\n   info->syncobj_sync_type = vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev));\n#else\n   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);\n#endif",
+    "#ifdef HAVE_VDRM_DARWIN\n   info->syncobj_sync_type = vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev));\n   info->base.has_timeline_syncobj = true;\n#else\n   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);\n#endif",
 )
 
 patch_file(
@@ -274,28 +274,7 @@ patch_file(
       }""",
 )
 
-patch_file(
-    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
-    """   if (dst_point || src_point)
-      return -ENOTSUP;   /* no timelines */""",
-    """   if (dst_point || src_point) {
-      dw_say(true, "vdrm-darwin: sync_transfer ENOTSUP (dst_pt=%llu src_pt=%llu)", (unsigned long long)dst_point, (unsigned long long)src_point);
-      return -ENOTSUP;   /* no timelines */
-   }""",
-)
 
-patch_file(
-    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
-    """      if (!s || s->state == DARWIN_SYNC_UNSIGNALED) {
-         pthread_mutex_unlock(&dw->lock);
-         return s ? -EINVAL : -ENOENT;
-      }""",
-    """      if (!s || s->state == DARWIN_SYNC_UNSIGNALED) {
-         dw_say(true, "vdrm-darwin: execbuf in_syncobj[%u] handle=%u %s", i, p->in_syncobjs[i].handle, s ? "UNSIGNALED" : "ENOENT");
-         pthread_mutex_unlock(&dw->lock);
-         return s ? -EINVAL : -ENOENT;
-      }""",
-)
 
 patch_file(
     "out/radv-ios/mesa/src/amd/vulkan/radv_device.c",
@@ -390,6 +369,461 @@ patch_file(
    if (device->vk.dispatch_table.GetSemaphoreCounterValue) device->vk.dispatch_table.GetSemaphoreCounterValue = dbg_GetSemaphoreCounterValue;
    if (device->vk.dispatch_table.AllocateMemory) device->vk.dispatch_table.AllocateMemory = dbg_AllocateMemory;
 #endif""",
+)
+
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """struct darwin_syncobj {
+   uint32_t state;
+   uint32_t ring;
+   uint64_t fence;
+};""",
+    """struct darwin_tl_point {
+   uint64_t point;
+   uint32_t ring;
+   uint64_t fence;
+};
+
+struct darwin_syncobj {
+   uint32_t state;
+   uint32_t ring;
+   uint64_t fence;
+   uint64_t tl_value;
+   struct darwin_tl_point *tl_points;
+   uint32_t tl_count;
+   uint32_t tl_cap;
+};""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """static bool
+dw_syncobj_signaled_locked(struct darwin_device *dw, const struct darwin_syncobj *s)
+{
+   return s->state == DARWIN_SYNC_SIGNALED ||
+          (s->state == DARWIN_SYNC_FENCE && s->fence <= dw->done[s->ring]);
+}""",
+    """static bool
+dw_syncobj_signaled_locked(struct darwin_device *dw, const struct darwin_syncobj *s)
+{
+   return s->state == DARWIN_SYNC_SIGNALED ||
+          (s->state == DARWIN_SYNC_FENCE && s->fence <= dw->done[s->ring]);
+}
+
+static void
+dw_syncobj_retire_locked(struct darwin_device *dw, struct darwin_syncobj *s)
+{
+   uint32_t keep = 0;
+   for (uint32_t i = 0; i < s->tl_count; i++) {
+      struct darwin_tl_point tp = s->tl_points[i];
+      if (tp.fence <= dw->done[tp.ring]) {
+         if (tp.point > s->tl_value)
+            s->tl_value = tp.point;
+      } else {
+         s->tl_points[keep++] = tp;
+      }
+   }
+   s->tl_count = keep;
+}
+
+static void
+dw_syncobj_add_point_locked(struct darwin_syncobj *s, uint64_t point, uint32_t ring, uint64_t fence)
+{
+   if (point <= s->tl_value)
+      return;
+   if (s->tl_count == s->tl_cap) {
+      uint32_t ncap = s->tl_cap ? s->tl_cap * 2 : 8;
+      struct darwin_tl_point *np = realloc(s->tl_points, ncap * sizeof(*np));
+      if (!np)
+         return;
+      s->tl_points = np;
+      s->tl_cap = ncap;
+   }
+   s->tl_points[s->tl_count++] = (struct darwin_tl_point){
+      .point = point,
+      .ring = ring,
+      .fence = fence,
+   };
+}""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """   for (unsigned i = 0; i < p->num_in_syncobjs; i++) {
+      struct darwin_syncobj *s = dw_syncobj(dw, p->in_syncobjs[i].handle);
+      if (!s || s->state == DARWIN_SYNC_UNSIGNALED) {
+         pthread_mutex_unlock(&dw->lock);
+         return s ? -EINVAL : -ENOENT;
+      }
+      if (s->state != DARWIN_SYNC_FENCE || dw_syncobj_signaled_locked(dw, s) || (int)s->ring == p->ring_idx)
+         continue;
+      unsigned j = 0;
+      while (j < num_waits && waits[j].ring != s->ring)
+         j++;
+      if (j == num_waits) {
+         if (num_waits == ARRAY_SIZE(waits)) {
+            pthread_mutex_unlock(&dw->lock);
+            return -E2BIG;
+         }
+         waits[num_waits].ring = s->ring;
+         waits[num_waits++].fence = s->fence;
+      } else if (s->fence > waits[j].fence) {
+         waits[j].fence = s->fence;
+      }
+   }""",
+    """   for (unsigned i = 0; i < p->num_in_syncobjs; i++) {
+      struct darwin_syncobj *s = dw_syncobj(dw, p->in_syncobjs[i].handle);
+      if (!s) {
+         pthread_mutex_unlock(&dw->lock);
+         return -ENOENT;
+      }
+      uint64_t pt = p->in_syncobjs[i].point;
+      uint32_t wait_ring = 0;
+      uint64_t wait_fence = 0;
+      bool need_wait = false;
+      if (pt == 0) {
+         if (s->state == DARWIN_SYNC_UNSIGNALED) {
+            pthread_mutex_unlock(&dw->lock);
+            return -EINVAL;
+         }
+         if (s->state == DARWIN_SYNC_FENCE && !dw_syncobj_signaled_locked(dw, s) && (int)s->ring != p->ring_idx) {
+            wait_ring = s->ring;
+            wait_fence = s->fence;
+            need_wait = true;
+         }
+      } else {
+         dw_syncobj_retire_locked(dw, s);
+         if (s->tl_value < pt) {
+            uint64_t best_pt = UINT64_MAX;
+            for (uint32_t k = 0; k < s->tl_count; k++) {
+               if (s->tl_points[k].point >= pt && s->tl_points[k].point < best_pt) {
+                  best_pt = s->tl_points[k].point;
+                  wait_ring = s->tl_points[k].ring;
+                  wait_fence = s->tl_points[k].fence;
+               }
+            }
+            if (best_pt != UINT64_MAX && (int)wait_ring != p->ring_idx)
+               need_wait = true;
+         }
+      }
+      if (!need_wait)
+         continue;
+      unsigned j = 0;
+      while (j < num_waits && waits[j].ring != wait_ring)
+         j++;
+      if (j == num_waits) {
+         if (num_waits == ARRAY_SIZE(waits)) {
+            pthread_mutex_unlock(&dw->lock);
+            return -E2BIG;
+         }
+         waits[num_waits].ring = wait_ring;
+         waits[num_waits++].fence = wait_fence;
+      } else if (wait_fence > waits[j].fence) {
+         waits[j].fence = wait_fence;
+      }
+   }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      for (unsigned i = 0; i < p->num_out_syncobjs; i++) {
+         struct darwin_syncobj *s = dw_syncobj(dw, p->out_syncobjs[i].handle);
+         if (s) {
+            s->state = DARWIN_SYNC_FENCE;
+            s->ring = p->ring_idx;
+            s->fence = reply.fence;
+         }
+      }""",
+    """      for (unsigned i = 0; i < p->num_out_syncobjs; i++) {
+         struct darwin_syncobj *s = dw_syncobj(dw, p->out_syncobjs[i].handle);
+         if (s) {
+            uint64_t pt = p->out_syncobjs[i].point;
+            if (pt == 0) {
+               s->state = DARWIN_SYNC_FENCE;
+               s->ring = p->ring_idx;
+               s->fence = reply.fence;
+            } else {
+               dw_syncobj_add_point_locked(s, pt, p->ring_idx, reply.fence);
+            }
+         }
+      }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """   if (s)
+      s->state = DARWIN_SYNC_FREE;""",
+    """   if (s) {
+      free(s->tl_points);
+      *s = (struct darwin_syncobj){0};
+   }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      *s = (struct darwin_syncobj){.state = state};""",
+    """      free(s->tl_points);
+      *s = (struct darwin_syncobj){.state = state};""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """/* Binary syncobjs only: a point is 1 once signalled, else 0. */
+static int
+darwin_sync_query(struct util_sync_provider *p, uint32_t *handles, uint64_t *points, uint32_t count, uint32_t flags)
+{
+   struct darwin_device *dw = sync_dw(p);
+   (void)flags;
+   int ret = 0;
+   pthread_mutex_lock(&dw->lock);
+   for (uint32_t i = 0; i < count; i++) {
+      struct darwin_syncobj *s = dw_syncobj(dw, handles[i]);
+      if (!s)
+         ret = -ENOENT;
+      points[i] = s && dw_syncobj_signaled_locked(dw, s);
+   }
+   pthread_mutex_unlock(&dw->lock);
+   return ret;
+}
+
+static int
+darwin_sync_transfer(struct util_sync_provider *p, uint32_t dst_handle, uint64_t dst_point, uint32_t src_handle,
+                     uint64_t src_point, uint32_t flags)
+{
+   struct darwin_device *dw = sync_dw(p);
+   (void)flags;
+   if (dst_point || src_point)
+      return -ENOTSUP;   /* no timelines */
+   pthread_mutex_lock(&dw->lock);
+   struct darwin_syncobj *dst = dw_syncobj(dw, dst_handle), *src = dw_syncobj(dw, src_handle);
+   if (dst && src) {
+      *dst = *src;
+      pthread_cond_broadcast(&dw->fenced);
+   }
+   pthread_mutex_unlock(&dw->lock);
+   return dst && src ? 0 : -ENOENT;
+}""",
+    """static int
+darwin_sync_timeline_signal(struct util_sync_provider *p, const uint32_t *handles, uint64_t *points, uint32_t count)
+{
+   struct darwin_device *dw = sync_dw(p);
+   int ret = 0;
+   pthread_mutex_lock(&dw->lock);
+   for (uint32_t i = 0; i < count; i++) {
+      struct darwin_syncobj *s = dw_syncobj(dw, handles[i]);
+      if (!s) {
+         ret = -ENOENT;
+         continue;
+      }
+      if (points[i] > s->tl_value)
+         s->tl_value = points[i];
+   }
+   pthread_cond_broadcast(&dw->fenced);
+   pthread_mutex_unlock(&dw->lock);
+   return ret;
+}
+
+static int
+darwin_sync_timeline_wait(struct util_sync_provider *p, uint32_t *handles, uint64_t *points, unsigned num_handles,
+                          int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
+{
+   if (num_handles == 0)
+      return 0;
+   struct darwin_device *dw = sync_dw(p);
+   const bool all = flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL;
+
+   for (;;) {
+      int ret = 0, signaled = -1, pending = -1, unfenced = -1;
+      uint32_t ring = 0;
+      uint64_t fence = 0;
+      pthread_mutex_lock(&dw->lock);
+      for (unsigned i = 0; i < num_handles; i++) {
+         struct darwin_syncobj *s = dw_syncobj(dw, handles[i]);
+         if (!s) {
+            ret = -ENOENT;
+            break;
+         }
+         dw_syncobj_retire_locked(dw, s);
+         if (s->tl_value >= points[i]) {
+            if (signaled < 0)
+               signaled = i;
+            continue;
+         }
+         uint64_t best_pt = UINT64_MAX;
+         uint32_t best_ring = 0;
+         uint64_t best_fence = 0;
+         for (uint32_t k = 0; k < s->tl_count; k++) {
+            if (s->tl_points[k].point >= points[i] && s->tl_points[k].point < best_pt) {
+               best_pt = s->tl_points[k].point;
+               best_ring = s->tl_points[k].ring;
+               best_fence = s->tl_points[k].fence;
+            }
+         }
+         if (best_pt != UINT64_MAX) {
+            if (pending < 0) {
+               pending = i;
+               ring = best_ring;
+               fence = best_fence;
+            }
+         } else {
+            if (unfenced < 0)
+               unfenced = i;
+         }
+      }
+      if (!ret && unfenced >= 0 && (all || (signaled < 0 && pending < 0))) {
+         const int64_t now = os_time_get_nano();
+         if (timeout_nsec <= now) {
+            ret = -ETIME;
+         } else if (timeout_nsec == INT64_MAX) {
+            pthread_cond_wait(&dw->fenced, &dw->lock);
+            pthread_mutex_unlock(&dw->lock);
+            continue;
+         } else {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            const int64_t rel = timeout_nsec - now;
+            until.tv_sec += rel / 1000000000;
+            until.tv_nsec += rel % 1000000000;
+            if (until.tv_nsec >= 1000000000) {
+               until.tv_sec++;
+               until.tv_nsec -= 1000000000;
+            }
+            pthread_cond_timedwait(&dw->fenced, &dw->lock, &until);
+            pthread_mutex_unlock(&dw->lock);
+            continue;
+         }
+      }
+      pthread_mutex_unlock(&dw->lock);
+      if (ret)
+         return ret;
+      if (pending < 0 || (!all && signaled >= 0)) {
+         if (first_signaled)
+            *first_signaled = signaled >= 0 ? (uint32_t)signaled : 0;
+         return 0;
+      }
+      const int64_t now = os_time_get_nano();
+      uint64_t rel;
+      if (timeout_nsec == INT64_MAX)
+         rel = DARWIN_FOREVER_NS;
+      else
+         rel = timeout_nsec > now ? (uint64_t)(timeout_nsec - now) : 0;
+      ret = dw_wait(dw, ring, fence, rel);
+      if (ret)
+         return ret;
+      if (!all) {
+         if (first_signaled)
+            *first_signaled = pending;
+         return 0;
+      }
+   }
+}
+
+static int
+darwin_sync_query(struct util_sync_provider *p, uint32_t *handles, uint64_t *points, uint32_t count, uint32_t flags)
+{
+   struct darwin_device *dw = sync_dw(p);
+   (void)flags;
+   int ret = 0;
+   pthread_mutex_lock(&dw->lock);
+   for (uint32_t i = 0; i < count; i++) {
+      struct darwin_syncobj *s = dw_syncobj(dw, handles[i]);
+      if (!s) {
+         ret = -ENOENT;
+         points[i] = 0;
+         continue;
+      }
+      dw_syncobj_retire_locked(dw, s);
+      if (s->tl_value > 0 || s->tl_count > 0)
+         points[i] = s->tl_value;
+      else
+         points[i] = dw_syncobj_signaled_locked(dw, s);
+   }
+   pthread_mutex_unlock(&dw->lock);
+   return ret;
+}
+
+static int
+darwin_sync_transfer(struct util_sync_provider *p, uint32_t dst_handle, uint64_t dst_point, uint32_t src_handle,
+                     uint64_t src_point, uint32_t flags)
+{
+   struct darwin_device *dw = sync_dw(p);
+   (void)flags;
+   pthread_mutex_lock(&dw->lock);
+   struct darwin_syncobj *dst = dw_syncobj(dw, dst_handle), *src = dw_syncobj(dw, src_handle);
+   if (dst && src) {
+      dw_syncobj_retire_locked(dw, src);
+      if (src_point == 0 && dst_point == 0) {
+         free(dst->tl_points);
+         dst->state = src->state;
+         dst->ring = src->ring;
+         dst->fence = src->fence;
+         dst->tl_value = 0;
+         dst->tl_points = NULL;
+         dst->tl_count = 0;
+         dst->tl_cap = 0;
+      } else if (src_point > 0 && dst_point == 0) {
+         free(dst->tl_points);
+         dst->tl_points = NULL;
+         dst->tl_count = 0;
+         dst->tl_cap = 0;
+         dst->tl_value = 0;
+         if (src->tl_value >= src_point) {
+            dst->state = DARWIN_SYNC_SIGNALED;
+         } else {
+            uint64_t best_pt = UINT64_MAX;
+            uint32_t best_ring = 0;
+            uint64_t best_fence = 0;
+            for (uint32_t k = 0; k < src->tl_count; k++) {
+               if (src->tl_points[k].point >= src_point && src->tl_points[k].point < best_pt) {
+                  best_pt = src->tl_points[k].point;
+                  best_ring = src->tl_points[k].ring;
+                  best_fence = src->tl_points[k].fence;
+               }
+            }
+            if (best_pt != UINT64_MAX) {
+               dst->state = DARWIN_SYNC_FENCE;
+               dst->ring = best_ring;
+               dst->fence = best_fence;
+            } else {
+               dst->state = DARWIN_SYNC_UNSIGNALED;
+            }
+         }
+      } else if (dst_point > 0) {
+         if (src_point == 0) {
+            if (dw_syncobj_signaled_locked(dw, src)) {
+               if (dst_point > dst->tl_value)
+                  dst->tl_value = dst_point;
+            } else if (src->state == DARWIN_SYNC_FENCE) {
+               dw_syncobj_add_point_locked(dst, dst_point, src->ring, src->fence);
+            }
+         } else {
+            if (src->tl_value >= src_point) {
+               if (dst_point > dst->tl_value)
+                  dst->tl_value = dst_point;
+            } else {
+               for (uint32_t k = 0; k < src->tl_count; k++) {
+                  if (src->tl_points[k].point >= src_point) {
+                     dw_syncobj_add_point_locked(dst, dst_point, src->tl_points[k].ring, src->tl_points[k].fence);
+                     break;
+                  }
+               }
+            }
+         }
+      }
+      pthread_cond_broadcast(&dw->fenced);
+   }
+   pthread_mutex_unlock(&dw->lock);
+   return dst && src ? 0 : -ENOENT;
+}""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      .timeline_signal = NULL,   /* no timelines: has_timeline_syncobj stays false */
+      .timeline_wait = NULL,""",
+    """      .timeline_signal = darwin_sync_timeline_signal,
+      .timeline_wait = darwin_sync_timeline_wait,""",
 )
 
 # VK_ENTRY_WEAK kept as standard weak definition
