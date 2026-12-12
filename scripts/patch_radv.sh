@@ -123,6 +123,19 @@ drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
    d->nodes[DRM_NODE_RENDER] = d->render;
    devices[0] = &d->device;
    return 1;
+}
+
+int
+drmDevicesEqual(drmDevicePtr a, drmDevicePtr b)
+{
+   if (a == b)
+      return 1;
+   if (!a || !b || a->bustype != b->bustype)
+      return 0;
+   if (a->bustype == DRM_BUS_PCI && a->deviceinfo.pci && b->deviceinfo.pci)
+      return a->deviceinfo.pci->vendor_id == b->deviceinfo.pci->vendor_id &&
+             a->deviceinfo.pci->device_id == b->deviceinfo.pci->device_id;
+   return 1;
 }""",
 )
 
