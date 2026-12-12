@@ -72,6 +72,19 @@ jobs:
           esac
           cd idroid
           echo "iOS SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
+          python3 - <<'COMPAT'
+from pathlib import Path
+p = Path("gpu/bundle/compat/RgfxIOSPrefix.h")
+compat = Path("work/src/reims-vgpu/guest/bundle/src/RgfxSdkCompat.h")
+if compat.exists():
+    txt = p.read_text()
+    if "RgfxSdkCompat.h" not in txt:
+        if "MTLDeviceLocation" in compat.read_text():
+            txt = txt.replace("typedef NS_ENUM(NSUInteger, MTLDeviceLocation)", "#if 0\ntypedef NS_ENUM(NSUInteger, MTLDeviceLocation)")
+            txt = txt.replace("#endif\n", "#endif\n#endif\n", 1)
+        txt = txt.replace("#endif", '#import "RgfxSdkCompat.h"\n#endif')
+        p.write_text(txt)
+COMPAT
           if ! IOS_MIN="$min" scripts/build-gpu.sh bundle; then
             grep -h " error: " build/gpu/bundle/obj/*.log
             exit 1
