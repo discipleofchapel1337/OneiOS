@@ -122,7 +122,7 @@ jobs:
           __attribute__((constructor))
           static void oneios_radeon_alias(void) {
               setenv("ONEIOS_VK_INIT", "1", 1);
-              setenv("RADV_DEBUG", "nodcc,nohiz,nongg,nonggc,nosmallprimfilter,allbos,startup", 1);
+              setenv("RADV_DEBUG", "nodcc,nohiz,nongg,nonggc,nosmallprimfilter,startup", 1);
               void *nam = dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
               os_log_error(OS_LOG_DEFAULT, "OneiOSRadeonMetal: nam=%p err=%{public}s", nam, nam ? "ok" : dlerror());
               Class base = objc_getClass("NativeAdrenoMetalDevice");
