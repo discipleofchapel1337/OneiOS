@@ -30,6 +30,7 @@ jobs:
           txt = p.read_text()
           compat = """
           typedef NSUInteger MTLStages;
+          typedef NSUInteger MTLTensorPlaneType;
           typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
               MTLForwardProgressUsageDefault = 0,
           };
