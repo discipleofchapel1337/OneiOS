@@ -139,9 +139,5 @@ drmDevicesEqual(drmDevicePtr a, drmDevicePtr b)
 }""",
 )
 
-patch_file(
-    "out/radv-ios/mesa/src/vulkan/util/vk_entrypoints_gen.py",
-    "#define VK_ENTRY_WEAK __attribute__ ((weak))",
-    "#ifdef __APPLE__\n#define VK_ENTRY_WEAK __attribute__ ((weak_import))\n#else\n#define VK_ENTRY_WEAK __attribute__ ((weak))\n#endif",
-)
+# VK_ENTRY_WEAK kept as standard weak definition
 PY
