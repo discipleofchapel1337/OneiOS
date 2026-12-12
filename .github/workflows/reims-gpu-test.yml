@@ -1,0 +1,81 @@
+name: reims-gpu-test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reims-gpu-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Clone tiann/iDroid
+        run: git clone --depth 1 https://github.com/tiann/iDroid idroid
+
+      - name: Fetch reims-vgpu + metal2vulkan sources
+        run: |
+          cd idroid
+          scripts/gpu-sources.sh
+
+      - name: Install Rust toolchains for Android
+        run: |
+          set -euo pipefail
+          for d in idroid/work/src/metal2vulkan idroid/work/src/reims-vgpu; do
+            (cd "$d" && rustup toolchain install && rustup target add aarch64-linux-android)
+          done
+
+      - name: Build libreims_vgpu.so, harness, gpu-host
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          test -n "$NDK"
+          echo "Using NDK: $NDK"
+          cd idroid
+          ANDROID_NDK="$NDK" scripts/build-gpu.sh lib host
+          ls -lh build/gpu/dist/lib/ build/gpu/dist/bin/ build/gpu/host/bin/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reims-android-host
+          retention-days: 7
+          path: |
+            idroid/build/gpu/dist/lib/libreims_vgpu.so
+            idroid/build/gpu/dist/bin/reims-vgpu-compile
+            idroid/build/gpu/dist/bin/harness
+            idroid/build/gpu/host/bin/gpu-host
+
+  ios-bundle:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Clone tiann/iDroid
+        run: git clone --depth 1 https://github.com/tiann/iDroid idroid
+
+      - name: Fetch reims-vgpu + metal2vulkan sources
+        run: |
+          cd idroid
+          scripts/gpu-sources.sh
+
+      - name: Build reims-graphics.bundle (arm64e iOS 27)
+        run: |
+          set -euo pipefail
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
+          case "$ver" in
+            2[7-9]*|[3-9][0-9]*) min=27.0 ;;
+            *) min=${ver%.*}; [ -n "$min" ] || min=26.0 ;;
+          esac
+          cd idroid
+          IOS_MIN="$min" scripts/build-gpu.sh bundle
+          ls -lh build/gpu/bundle/reims-graphics.bundle/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reims-ios-bundle
+          retention-days: 7
+          path: idroid/build/gpu/bundle/reims-graphics.bundle
