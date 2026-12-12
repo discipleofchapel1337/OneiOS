@@ -86,10 +86,10 @@ jobs:
           [properties]
           needs_exe_wrapper = true
           [built-in options]
-          c_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-D__builtin_aarch64_get_fpcr()=0', '-D__builtin_aarch64_set_fpcr(x)=((void)(x))', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
-          cpp_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-Dsecure_getenv=getenv', '-D__builtin_aarch64_get_fpcr()=0', '-D__builtin_aarch64_set_fpcr(x)=((void)(x))', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
-          c_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
-          cpp_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-Wl,-undefined,dynamic_lookup']
+          c_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          cpp_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK', '-D_DARWIN_C_SOURCE', '-fstack-protector-strong', '-Wno-deprecated-declarations', '-Wno-error']
+          c_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK']
+          cpp_link_args = ['-arch', 'arm64e', '-miphoneos-version-min=$IOS_MIN', '-isysroot', '$IOS_SDK']
           CROSS
           meson setup "$BUILD" "$SRC" --cross-file "$OUT/ios-cross.txt" \
             --buildtype=release -Dplatforms= -Dvulkan-drivers=amd -Dgallium-drivers= \
@@ -98,7 +98,7 @@ jobs:
             -Dgles1=disabled -Dgles2=disabled -Dzstd=disabled -Dexpat=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= \
             -Dtools= -Dshader-cache=disabled "-Doneios-libdrm-dir=$OUT/$dir"
-          sed -i '' 's|-install_name,@rpath/libvulkan_radeon.dylib|-install_name,@loader_path/libvulkan.dylib|g' "$BUILD/build.ninja" || true
+          sed -i '' 's|-install_name,@rpath/libvulkan_radeon.dylib|-install_name,@loader_path/libvulkan.dylib -Wl,-undefined,dynamic_lookup|g' "$BUILD/build.ninja" || true
           ninja -C "$BUILD" -j4 src/amd/vulkan/libvulkan_radeon.dylib
       - name: Build OneiOSRadeonMetal shim and pack gpuaddon
         run: |
