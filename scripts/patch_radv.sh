@@ -855,5 +855,48 @@ patch_file(
       }""",
 )
 
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """   int ret = darwin_execbuf_locked(vdev, &p, vdev->reqbuf, vdev->reqbuf_len);
+   if (ret)
+      return ret;
+
+   vdev->reqbuf_len = 0;
+   vdev->reqbuf_cnt = 0;""",
+    """   int ret = darwin_execbuf_locked(vdev, &p, vdev->reqbuf, vdev->reqbuf_len);
+   vdev->reqbuf_len = 0;
+   vdev->reqbuf_cnt = 0;
+   if (ret)
+      return ret;""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """   const struct droidvm_virtgpu_wait_fence wait = {ring, 0, fence, timeout_ns};
+   kern_return_t kr = dw_call(dw, DROIDVM_VIRTGPU_WAIT_FENCE, &wait, sizeof(wait), NULL, 0);
+   if (kr != KERN_SUCCESS)
+      return kr_to_errno(kr);
+   pthread_mutex_lock(&dw->lock);
+   if (fence > dw->done[ring])
+      dw->done[ring] = fence;
+   pthread_mutex_unlock(&dw->lock);""",
+    """   const struct droidvm_virtgpu_wait_fence wait = {ring, 0, fence, timeout_ns};
+   const int64_t t0 = os_time_get_nano();
+   kern_return_t kr = dw_call(dw, DROIDVM_VIRTGPU_WAIT_FENCE, &wait, sizeof(wait), NULL, 0);
+   const int64_t dt_ms = (os_time_get_nano() - t0) / 1000000ll;
+   if (kr != KERN_SUCCESS || dt_ms >= 100)
+      dw_say(kr != KERN_SUCCESS, "vdrm-darwin: WAIT_FENCE ring %u fence %llu kr=0x%x took=%lldms",
+             ring, (unsigned long long)fence, kr, (long long)dt_ms);
+   if (kr != KERN_SUCCESS)
+      return kr_to_errno(kr);
+   pthread_mutex_lock(&dw->lock);
+   if (fence > dw->done[ring]) {
+      dw->done[ring] = fence;
+      pthread_cond_broadcast(&dw->fenced);
+   }
+   pthread_mutex_unlock(&dw->lock);""",
+)
+
 # VK_ENTRY_WEAK kept as standard weak definition
 PY
