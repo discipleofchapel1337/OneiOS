@@ -115,6 +115,7 @@ jobs:
       - name: Sign & Package as OneiOS gpuaddon
         run: |
           set -euo pipefail
+          export IOS_CODESIGN_ALLOCATE=$(xcrun --sdk iphoneos --find codesign_allocate)
           TOOL="$(pwd)/tools/oneios-tool/target/release/oneios-tool"
           B="idroid/build/gpu/bundle/reims-graphics.bundle"
           mkdir -p out/artifact
