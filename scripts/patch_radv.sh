@@ -695,8 +695,10 @@ darwin_sync_timeline_wait(struct util_sync_provider *p, uint32_t *handles, uint6
          }
       }
       pthread_mutex_unlock(&dw->lock);
-      if (ret)
+      if (ret) {
+         errno = -ret;
          return ret;
+      }
       if (pending < 0 || (!all && signaled >= 0)) {
          if (first_signaled)
             *first_signaled = signaled >= 0 ? (uint32_t)signaled : 0;
@@ -709,8 +711,10 @@ darwin_sync_timeline_wait(struct util_sync_provider *p, uint32_t *handles, uint6
       else
          rel = timeout_nsec > now ? (uint64_t)(timeout_nsec - now) : 0;
       ret = dw_wait(dw, ring, fence, rel);
-      if (ret)
+      if (ret) {
+         errno = -ret;
          return ret;
+      }
       if (!all) {
          if (first_signaled)
             *first_signaled = pending;
@@ -824,6 +828,31 @@ patch_file(
       .timeline_wait = NULL,""",
     """      .timeline_signal = darwin_sync_timeline_signal,
       .timeline_wait = darwin_sync_timeline_wait,""",
+)
+
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      pthread_mutex_unlock(&dw->lock);
+      if (ret)
+         return ret;""",
+    """      pthread_mutex_unlock(&dw->lock);
+      if (ret) {
+         errno = -ret;
+         return ret;
+      }""",
+)
+
+patch_file(
+    "out/radv-ios/mesa/src/virtio/vdrm/vdrm_darwin.c",
+    """      ret = dw_wait(dw, ring, fence, rel);
+      if (ret)
+         return ret;""",
+    """      ret = dw_wait(dw, ring, fence, rel);
+      if (ret) {
+         errno = -ret;
+         return ret;
+      }""",
 )
 
 # VK_ENTRY_WEAK kept as standard weak definition
