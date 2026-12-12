@@ -116,15 +116,21 @@ jobs:
 
           cat <<'SHIM' > out/radv-ios/shim.c
           #include <dlfcn.h>
+          #include <os/log.h>
+          #include <stdlib.h>
           #include <objc/runtime.h>
           __attribute__((constructor))
           static void oneios_radeon_alias(void) {
-              dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
+              setenv("ONEIOS_VK_INIT", "1", 1);
+              setenv("RADV_DEBUG", "info,startup", 1);
+              void *nam = dlopen("@loader_path/NativeAdrenoMetal", RTLD_NOW | RTLD_GLOBAL);
+              os_log_error(OS_LOG_DEFAULT, "OneiOSRadeonMetal: nam=%p err=%{public}s", nam, nam ? "ok" : dlerror());
               Class base = objc_getClass("NativeAdrenoMetalDevice");
               if (base && !objc_getClass("OneiOSRadeonMetalDevice")) {
                   Class sub = objc_allocateClassPair(base, "OneiOSRadeonMetalDevice", 0);
                   if (sub) objc_registerClassPair(sub);
               }
+              os_log_error(OS_LOG_DEFAULT, "OneiOSRadeonMetal: base=%p sub=%p", (void*)base, (void*)objc_getClass("OneiOSRadeonMetalDevice"));
           }
           SHIM
           "$CC" -arch arm64e -miphoneos-version-min="$IOS_MIN" -isysroot "$IOS_SDK" -bundle \
@@ -140,7 +146,26 @@ jobs:
           printf "*\n" > "$B/NativeAdrenoMetal.clients"
           "$TOOL" ios sign "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan.dylib" "$B/libvulkan.1.dylib" "$B/libvulkan_freedreno.dylib"
           otool -hv "$B/OneiOSRadeonMetal" "$B/NativeAdrenoMetal" "$B/libvulkan.dylib"
-          "$TOOL" ios addon out/artifact/OneiOSRadeonMetal.gpuaddon --metal "$B"
+          SVC=out/radv-ios/service-tree
+          rm -rf "$SVC"
+          mkdir -p "$SVC/oneios/bin" "$SVC/oneios/services.d" "$SVC/oneios/enabled"
+          "$CC" -arch arm64e -miphoneos-version-min="$IOS_MIN" -isysroot "$IOS_SDK" -O2 -Wall -Wextra -Werror \
+            userland/helpers/oneios-init.c -o "$SVC/oneios/bin/oneios-init"
+          "$CC" -arch arm64e -miphoneos-version-min="$IOS_MIN" -isysroot "$IOS_SDK" -O2 -Wall -Wextra -Werror \
+            -fobjc-arc -framework Foundation userland/helpers/oneios-oslog.m -o "$SVC/oneios/bin/oneios-oslog"
+          cat <<'ENT' > out/radv-ios/init.entitlements
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.private.security.no-container</key><true/></dict></plist>
+ENT
+          "$TOOL" ios codesign --sign - --entitlements out/radv-ios/init.entitlements "$SVC/oneios/bin/oneios-init"
+          "$TOOL" ios codesign --sign - --entitlements userland/helpers/oneios-oslog.entitlements "$SVC/oneios/bin/oneios-oslog"
+          chmod 0755 "$SVC/oneios/bin/oneios-init" "$SVC/oneios/bin/oneios-oslog"
+          printf "# oneios-oslog\narg=/private/var/oneios/bin/oneios-oslog\nkeepalive=1\nthrottle=5\nbootstrap=1\n" > "$SVC/oneios/services.d/oslog.conf"
+          : > "$SVC/oneios/enabled/oslog"
+          chmod 0644 "$SVC/oneios/services.d/oslog.conf" "$SVC/oneios/enabled/oslog"
+
+          "$TOOL" ios addon out/artifact/OneiOSRadeonMetal.gpuaddon --metal "$B" --service-tree "$SVC"
           ls -lh out/artifact/ out/artifact/OneiOSRadeonMetal.bundle/
           cat out/artifact/OneiOSRadeonMetal.gpuaddon.cdhashes
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
