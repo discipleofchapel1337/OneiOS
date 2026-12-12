@@ -62,7 +62,7 @@ jobs:
 
       - name: Build oneios-tool
         run: |
-          cargo build --release -p oneios-tool
+          cargo build --release --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
 
       - name: Clone tiann/iDroid
         run: git clone --depth 1 https://github.com/tiann/iDroid idroid
@@ -115,7 +115,7 @@ jobs:
       - name: Sign & Package as OneiOS gpuaddon
         run: |
           set -euo pipefail
-          TOOL="$(pwd)/target/release/oneios-tool"
+          TOOL="$(pwd)/tools/oneios-tool/target/release/oneios-tool"
           B="idroid/build/gpu/bundle/reims-graphics.bundle"
           mkdir -p out/artifact
           
