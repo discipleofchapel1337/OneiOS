@@ -56,6 +56,18 @@ pub fn filter(
     ram_chunks: (i32, i32),
     trap_fd: i32,
 ) -> u32 {
+    filter_with_reims(f, text_lo, text_hi, ram_fd, ram_chunks, trap_fd, (-1, -1))
+}
+
+pub fn filter_with_reims(
+    f: &mut [XsFilterInsn; XS_FILTER_MAX],
+    text_lo: u64,
+    text_hi: u64,
+    ram_fd: i32,
+    ram_chunks: (i32, i32),
+    trap_fd: i32,
+    reims_fds: (i32, i32),
+) -> u32 {
     const ALLOWED: [u32; 11] = [
         98,  // futex
         93,  // exit
@@ -89,6 +101,12 @@ pub fn filter(
     // memory. A chunk left out of the run traps from the stub itself, and launchd's first maps cannot be made.
     insn(BPF_JEQ_K, To::Allow, To::Next, ram_fd as u32);
     insn(BPF_JEQ_K, To::Allow, To::Next, trap_fd as u32);
+    if reims_fds.0 >= 0 {
+        insn(BPF_JEQ_K, To::Allow, To::Next, reims_fds.0 as u32);
+    }
+    if reims_fds.1 >= 0 {
+        insn(BPF_JEQ_K, To::Allow, To::Next, reims_fds.1 as u32);
+    }
     insn(BPF_JEQ_K, To::Allow, To::Next, 0xffff_ffff);
     insn(BPF_JGE_K, To::Next, To::Trap, ram_chunks.0 as u32); // < the run: trap
     insn(BPF_JGE_K, To::Trap, To::Allow, ram_chunks.1 as u32 + 1); // > the run: trap, else allow
@@ -1079,6 +1097,9 @@ mod machine {
             unsafe { *fds.add(i as usize) = crate::mem::chunk_fd(i) };
         }
         cfg.trap_fd = trap_fd;
+        let reims = crate::gpu3d_reims::fds();
+        cfg.reims_region_fd = reims.0;
+        cfg.reims_surface_fd = reims.1;
         cfg.kick_signal = kick_signal() as u32;
         cfg.uid = c.task_uid.map_or(-1, |u| u as i32);
         let (tb_num, tb_den) = cpu::timebase_scale();
@@ -1125,7 +1146,7 @@ mod machine {
         }
         let chunks = crate::mem::chunk_fd_range();
         cfg.filter_length =
-            if seccomp { filter(&mut cfg.filter, base, base + text as u64, m.fd, chunks, trap_fd) } else { 0 };
+            if seccomp { filter_with_reims(&mut cfg.filter, base, base + text as u64, m.fd, chunks, trap_fd, reims) } else { 0 };
         if seccomp && cfg.filter_length == 0 {
             loge!("tasks: filter construction failed");
             return Err(crate::mem::SetupFailed);
@@ -2035,11 +2056,22 @@ mod machine {
 
     pub fn map(handle: u64, va: u64, size: u64, prot: u32, phys: u64) -> i64 {
         let Some(t) = task_of(handle) else { return neg(libc::ESRCH) };
-        let Some(offset) = ram_offset(phys, size).filter(|_| user_range(va, size)) else { return neg(libc::EINVAL) };
-        if crate::arm64_emu::is_active() {
+        if !user_range(va, size) {
+            return neg(libc::EINVAL);
+        }
+        let (op_kind, offset) = if let Some(off) = ram_offset(phys, size) {
+            (XS_OP_MAP, off)
+        } else if let Some(off) = crate::gpu3d_reims::region_offset(phys, size) {
+            (XS_OP_MAP_REIMS_REGION, off)
+        } else if let Some(off) = crate::gpu3d_reims::surface_offset(phys, size) {
+            (XS_OP_MAP_REIMS_SURFACE, off)
+        } else {
+            return neg(libc::EINVAL);
+        };
+        if op_kind == XS_OP_MAP && crate::arm64_emu::is_active() {
             crate::arm64_emu::on_user_task_map(handle, va, phys, size, prot);
         }
-        let op = XsOp { op: XS_OP_MAP, prot, va, size, offset, result: 0 };
+        let op = XsOp { op: op_kind, prot, va, size, offset, result: 0 };
         let p = perf::current();
         if MAP_DEFER.load(Relaxed) {
             // A TLB fill: it must be in place before any thread of the task touches the page again through this

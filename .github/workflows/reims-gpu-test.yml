@@ -5,137 +5,36 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/reims-gpu-test.yml'
+      - 'runtime/**'
 
 permissions:
   contents: read
 
 jobs:
-  android-host:
+  xnuhost-reims:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - name: Clone tiann/iDroid
-        run: git clone --depth 1 https://github.com/tiann/iDroid idroid
-
-      - name: Fetch reims-vgpu + metal2vulkan sources
-        run: |
-          cd idroid
-          scripts/gpu-sources.sh
-
-      - name: Install Rust toolchains for Android
-        run: |
-          set -euo pipefail
-          for d in idroid/work/src/metal2vulkan idroid/work/src/reims-vgpu; do
-            (cd "$d" && rustup toolchain install && rustup target add aarch64-linux-android)
-          done
-
-      - name: Build libreims_vgpu.so, harness, gpu-host
-        run: |
-          set -euo pipefail
-          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-          test -n "$NDK"
-          echo "Using NDK: $NDK"
-          cd idroid
-          ANDROID_NDK="$NDK" scripts/build-gpu.sh lib host
-          ls -lh build/gpu/dist/lib/ build/gpu/dist/bin/ build/gpu/host/bin/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reims-android-host
-          retention-days: 7
-          path: |
-            idroid/build/gpu/dist/lib/libreims_vgpu.so
-            idroid/build/gpu/dist/bin/reims-vgpu-compile
-            idroid/build/gpu/dist/bin/harness
-            idroid/build/gpu/host/bin/gpu-host
-
-  ios-bundle:
-    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
-        run: |
-          rustup update stable
-          rustup default stable
+      - name: Setup NDK & Rust
+        run: .github/scripts/setup-build.sh
 
-      - name: Build oneios-tool
-        run: |
-          cargo build --release --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
-
-      - name: Clone tiann/iDroid
-        run: git clone --depth 1 https://github.com/tiann/iDroid idroid
-
-      - name: Fetch reims-vgpu + metal2vulkan sources
-        run: |
-          cd idroid
-          scripts/gpu-sources.sh
-
-      - name: Patch RgfxIOSPrefix.h for iOS 26.5 SDK + skip watch/mac targets
-        run: |
-          python3 - <<'INNER'
-          from pathlib import Path
-          p = Path("idroid/gpu/bundle/compat/RgfxIOSPrefix.h")
-          txt = p.read_text()
-          compat = """
-          typedef NSUInteger MTLStages;
-          typedef NSUInteger MTLTensorPlaneType;
-          typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
-              MTLForwardProgressUsageDefault = 0,
-          };
-          @interface MTLComputePipelineDescriptor (OneiOSCompat27)
-          @property (nonatomic) MTLForwardProgressUsage forwardProgressUsage;
-          @end
-          @class MTLTensorBufferAttachments;
-          @interface MTLTextureViewDescriptor (OneiOSCompat27)
-          @property (nonatomic) float minLOD;
-          @end
-          """
-          idx = txt.rfind("#endif")
-          p.write_text(txt[:idx] + compat + "\n#endif\n")
-
-          b = Path("idroid/scripts/build-gpu.sh")
-          bt = b.read_text()
-          marker = '    echo "built $B (wire $WIRE)"'
-          assert marker in bt
-          bt = bt.replace(marker, marker + '\n    return 0', 1)
-          b.write_text(bt)
-          INNER
-
-      - name: Build reims-graphics.bundle (arm64e iOS)
+      - name: Build xnuhost (aarch64-linux-android)
         run: |
           set -euo pipefail
-          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
-          cd idroid
-          IOS_MIN="$ver" scripts/build-gpu.sh bundle
-          ls -lh build/gpu/bundle/reims-graphics.bundle/
-
-      - name: Sign & Package as OneiOS gpuaddon
-        run: |
-          set -euo pipefail
-          export IOS_CODESIGN_ALLOCATE=$(xcrun --sdk iphoneos --find codesign_allocate)
-          TOOL="$(pwd)/tools/oneios-tool/target/release/oneios-tool"
-          B="idroid/build/gpu/bundle/reims-graphics.bundle"
-          mkdir -p out/artifact
-          
-          # Ensure Flat bundle layout with proper clients files
-          printf "*\n" > "$B/reims-graphics.clients"
-          
-          # Sign using oneios-tool (sets PAC00 / arm64e constraints)
-          "$TOOL" ios sign "$B/reims-graphics"
-          
-          # Package into .gpuaddon
-          "$TOOL" ios addon out/artifact/reims-graphics.gpuaddon --metal "$B"
-          ls -lh out/artifact/
-          cat out/artifact/reims-graphics.gpuaddon.cdhashes
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$HOME/android-ndk-r28b}}"
+          CC_BIN=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
+          export PATH="$CC_BIN:$PATH"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android33-clang
+          export CC_aarch64_linux_android=aarch64-linux-android33-clang
+          export CXX_aarch64_linux_android=aarch64-linux-android33-clang++
+          export AR_aarch64_linux_android=llvm-ar
+          cargo build --release --manifest-path runtime/Cargo.toml --target aarch64-linux-android -p xnuhost
+          ls -lh runtime/target/aarch64-linux-android/release/xnuhost
 
       - uses: actions/upload-artifact@v4
         with:
-          name: reims-ios-addon
+          name: xnuhost-reims
           retention-days: 7
-          path: |
-            out/artifact/reims-graphics.gpuaddon
-            out/artifact/reims-graphics.gpuaddon.cdhashes
-            idroid/build/gpu/bundle/reims-graphics.bundle
+          path: runtime/target/aarch64-linux-android/release/xnuhost

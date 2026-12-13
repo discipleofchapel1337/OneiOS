@@ -75,6 +75,8 @@ pub struct XsConfig {
     pub ram_chunk_shift: u32,
     /// ram-heap=1: how many of the descriptors at XS_RAM_FDS_OFF are the RAM's (0 with a memfd).
     pub ram_chunks: u32,
+    pub reims_region_fd: i32,
+    pub reims_surface_fd: i32,
     pub filter: [XsFilterInsn; XS_FILTER_MAX],
 }
 
@@ -169,6 +171,8 @@ pub const XS_OP_PROTECT: u32 = 3;
 pub const XS_OP_CLONE: u32 = 4;
 /// exit_group
 pub const XS_OP_EXIT: u32 = 5;
+pub const XS_OP_MAP_REIMS_REGION: u32 = 6;
+pub const XS_OP_MAP_REIMS_SURFACE: u32 = 7;
 /// the task's deferred maps and unmaps (up to 256) and the order itself
 pub const XS_OPS_MAX: usize = 320;
 

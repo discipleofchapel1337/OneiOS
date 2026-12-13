@@ -1042,6 +1042,8 @@ unsafe extern "C" fn xs_handler(signo: i32, info: *mut KSiginfo, uc: *mut KUcont
                 let op = ops.add(i);
                 let r = match (*op).op {
                     XS_OP_MAP => ram_mmap(config, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset),
+                    XS_OP_MAP_REIMS_REGION => fd_mmap((*config).reims_region_fd, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset),
+                    XS_OP_MAP_REIMS_SURFACE => fd_mmap((*config).reims_surface_fd, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset),
                     XS_OP_UNMAP => sys!(NR_MUNMAP, (*op).va, (*op).size),
                     _ => ENOSYS,
                 };
@@ -1166,6 +1168,14 @@ fn new_thread(config: *mut XsConfig, index: u64, offset: u64) -> i64 {
 /// system-heap dma-buf's mmap walks its scatter-gather list from the buffer's start, and one 2.3 GiB buffer's pages are
 /// 4 KiB on a phone that has run Android, so a page 1 GiB in cost 1.1 ms there against 4 us at the start; 4 MiB chunks
 /// bound every map to one chunk's list. One memfd (or one dma-buf) is the single call. 0 or -errno.
+fn fd_mmap(fd: i32, va: u64, size: u64, prot: usize, offset: u64) -> i64 {
+    if fd < 0 {
+        return -(libc::ENODEV as i64);
+    }
+    let r = sys!(NR_MMAP, va, size, prot, MAP_SHARED | MAP_FIXED | XS_MAP_POPULATE as usize, fd, offset);
+    if r < 0 { r } else { 0 }
+}
+
 fn ram_mmap(config: *mut XsConfig, va: u64, size: u64, prot: usize, offset: u64) -> i64 {
     // SAFETY: the config page is the stub's own, written before its first thread runs.
     let (shift, n, one) = unsafe { ((*config).ram_chunk_shift, (*config).ram_chunks, (*config).ram_fd) };
@@ -1212,6 +1222,12 @@ fn service(config: *mut XsConfig, sp: *mut XsServicePage) -> ! {
                     XS_OP_MAP => {
                         (*op).result =
                             ram_mmap(config, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset);
+                    }
+                    XS_OP_MAP_REIMS_REGION => {
+                        (*op).result = fd_mmap((*config).reims_region_fd, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset);
+                    }
+                    XS_OP_MAP_REIMS_SURFACE => {
+                        (*op).result = fd_mmap((*config).reims_surface_fd, (*op).va, (*op).size, ((*op).prot & 7) as usize, (*op).offset);
                     }
                     XS_OP_UNMAP => (*op).result = sys!(NR_MUNMAP, (*op).va, (*op).size),
                     XS_OP_PROTECT => (*op).result = sys!(NR_MPROTECT, (*op).va, (*op).size, (*op).prot & 7),

@@ -222,7 +222,7 @@ named!(
 named!(
     /// gpu=: auto (3D when the host has KGSL, udmabuf and a dma heap; on an amdgpu host without KGSL, the amdgpu
     /// renderer when the gpuaddon carries OneiOSRadeonMetal and its self-test passes), 3d (or do not start), 2d.
-    Gpu { Auto = "auto", ThreeD = "3d", TwoD = "2d" }
+    Gpu { Auto = "auto", ThreeD = "3d", TwoD = "2d", Reims = "reims" }
 );
 named!(
     /// gpu-level=: deadline (default: the top level only for frames that would miss), hold (every render-server frame
@@ -843,6 +843,7 @@ pub struct Config {
     pub gpu: Gpu,
     /// gpu-node=PATH: the amdgpu render node (gpu3d_amdgpu; "" = /dev/dri/renderD128)
     pub gpu_node: String,
+    pub gpu_reims_host: String,
     pub gpu_level: GpuLevel,
     /// gpu-priority=0: KGSL queue priorities as the guest asks, not by the owner's class (1)
     pub gpu_priority: bool,
@@ -1567,6 +1568,7 @@ impl Config {
             "gpu" => self.gpu = named(Gpu::parse(value))?,
             "gpu-level" => self.gpu_level = named(GpuLevel::parse(value))?,
             "gpu-node" => self.gpu_node = text(value, 128)?,
+            "gpu-reims-host" => self.gpu_reims_host = text(value, 256)?,
             "gpu-priority" => self.gpu_priority = number(value, 0, 1)? == 1,
             "cpus" => {
                 let n = i64::from(parse::atoi(value));

@@ -742,6 +742,18 @@ impl Session {
             let sys: std::sync::Arc<dyn gpu3d_amdgpu::Dev> = std::sync::Arc::new(gpu3d_amdgpu::System);
             let build = self.image_set.as_ref().map(|s| s.build.clone());
             let kernel = config.kernel.clone();
+            if config.gpu == Gpu::Reims {
+                match crate::gpu3d_reims::open(pool, pool_bytes) {
+                    Ok(g) => {
+                        let _ = add_boot_arg(&mut config.boot_args, "oneios-gpu-reims=1");
+                        gpu = Some(g);
+                    }
+                    Err(e) => {
+                        loge!("gpu: reims open failed: {e}");
+                        return Err(BootFailed);
+                    }
+                }
+            } else {
             let choice = gpu3d_amdgpu::choose(
                 config.gpu == Gpu::ThreeD,
                 kgsl,
@@ -843,6 +855,7 @@ impl Session {
                     }
                 }
                 gpu3d_amdgpu::Choice::TwoD(why) | gpu3d_amdgpu::Choice::Refuse(why) => fail(why)?,
+            }
             }
         }
         let have_3d = gpu.is_some();

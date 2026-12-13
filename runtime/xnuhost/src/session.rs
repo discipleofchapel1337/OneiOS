@@ -762,6 +762,19 @@ pub fn main() -> i32 {
     if mem::create(config.ram_bytes, config.ram_heap).is_err() {
         return EXIT_SETUP;
     }
+    if config.gpu == config::Gpu::Reims {
+        let bin = if !config.gpu_reims_host.is_empty() {
+            std::path::PathBuf::from(&config.gpu_reims_host)
+        } else {
+            let p = std::path::PathBuf::from("/data/local/tmp/reims-test/gpu-host");
+            if p.exists() { p } else { std::path::PathBuf::from("gpu-host") }
+        };
+        let sock = std::path::PathBuf::from("/data/local/tmp/oneios/session/reims.sock");
+        if let Err(e) = crate::gpu3d_reims::init(&bin, &sock, |_, m| logi!("{}", m)) {
+            loge!("gpu: reims init failed: {e}");
+            return EXIT_SETUP;
+        }
+    }
     if config.tasks && task::init(&config).is_err() {
         return EXIT_SETUP;
     }

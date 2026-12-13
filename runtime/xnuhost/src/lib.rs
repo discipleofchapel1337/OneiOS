@@ -25,6 +25,7 @@ pub mod gic;
 pub mod gpu3d;
 /// The amdgpu native-context renderer (the Galaxy A56's Xclipse, raw ioctls) behind the 3D front.
 pub mod gpu3d_amdgpu;
+pub mod gpu3d_reims;
 /// The drm2kgsl renderer (Droid-VM's, linked in) behind the 3D front.
 pub mod gpu3d_kgsl;
 /// The pure-Rust KGSL SVM (`USE_CPU_MAP`) renderer for 4.14/4.19 kernels without udmabuf or VBO.

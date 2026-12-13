@@ -22,7 +22,7 @@ index da87405..d38e080 100644
 +	uint64_t base = hosted_info.ram_phys + hosted_info.ram_size;
 +	uint64_t end = hosted_info.video[0] & ~(uint64_t)ARM_PGMASK;
 +
-+	return hosted_info.video[0] != 0 && end > base && end - base <= (64ull << 20) && pa >= base && pa < end;
++	return (pa >= 0x1000000000ull && pa < 0x1080000000ull) || (hosted_info.video[0] != 0 && end > base && end - base <= (64ull << 20) && pa >= base && pa < end);
 +}
 +
  /* mmu_kvtop: what the address translation instruction would say, for the part that needs no page table. */
