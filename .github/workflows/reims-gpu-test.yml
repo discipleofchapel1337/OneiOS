@@ -20,21 +20,23 @@ jobs:
       - name: Setup NDK & Rust
         run: .github/scripts/setup-build.sh
 
-      - name: Build xnuhost (aarch64-linux-android)
+      - name: Pinned references (virglrenderer)
+        run: |
+          scripts/setup/get-references.sh virglrenderer || true
+
+      - name: Build oneios-tool
+        run: |
+          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
+
+      - name: Build runtime (xnuhost + stub + libraries)
         run: |
           set -euo pipefail
-          NDK="$HOME/android-ndk-r28b"; [ -d "$NDK" ] || NDK="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
-          CC_BIN=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
-          export PATH="$CC_BIN:$PATH"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android33-clang
-          export CC_aarch64_linux_android=aarch64-linux-android33-clang
-          export CXX_aarch64_linux_android=aarch64-linux-android33-clang++
-          export AR_aarch64_linux_android=llvm-ar
-          cargo build --release --manifest-path runtime/Cargo.toml --target aarch64-linux-android -p xnuhost
-          ls -lh runtime/target/aarch64-linux-android/release/xnuhost
+          mkdir -p out/runtime
+          ONEIOS_ROOT=$(pwd) tools/oneios-tool/target/release/oneios-tool build runtime out/runtime
+          ls -lh out/runtime/bin/
 
       - uses: actions/upload-artifact@v4
         with:
           name: xnuhost-reims
           retention-days: 7
-          path: runtime/target/aarch64-linux-android/release/xnuhost
+          path: out/runtime/bin/xnuhost
