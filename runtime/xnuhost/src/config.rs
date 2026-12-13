@@ -1386,6 +1386,7 @@ impl Config {
             gpu: Gpu::Auto,
             gpu_level: GpuLevel::Deadline,
             gpu_node: String::new(),
+            gpu_reims_host: String::new(),
             gpu_priority: true,
             width: 0,
             height: 0,

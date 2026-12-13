@@ -277,7 +277,7 @@ pub fn open(pool_host: *mut u8, pool_size: u64) -> Result<Box<dyn Gpu3d>, String
         pool_host,
         pool_size,
         st: Mutex::new(State {
-            pool: Pool::new(POOL_GUARD, pool_size),
+            pool: Pool::new(pool_size),
             ctx: HashMap::new(),
             blobs: HashMap::new(),
             retire: None,
@@ -422,7 +422,7 @@ impl Gpu3d for ReimsGpu {
     fn unref(&self, res: u32) {
         let mut st = lock(&self.st);
         if let Some((off, len)) = st.blobs.remove(&res) {
-            st.pool.free(off, len);
+            st.pool.release(off, len);
         }
     }
 
