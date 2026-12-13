@@ -49,7 +49,7 @@ jobs:
             idroid/build/gpu/host/bin/gpu-host
 
   ios-bundle:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -92,16 +92,13 @@ jobs:
               idx = txt.rfind("#endif")
               p.write_text(txt[:idx] + compat + "\n#endif\n")
 
-          # Patch build-gpu.sh to force -include RgfxIOSPrefix.h
           bg = Path("idroid/scripts/build-gpu.sh")
           bt = bg.read_text()
-          old_common = 'local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Werror \\'
-          new_common = 'local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -include $COMPAT/RgfxIOSPrefix.h -Os -Wall -Werror \\'
-          assert old_common in bt
-          bt = bt.replace(old_common, new_common, 1)
-
+          if "-include" not in bt:
+              bt = bt.replace('local COMMON="', 'local COMMON="-include $COMPAT/RgfxIOSPrefix.h ', 1)
           marker = '    echo "built $B (wire $WIRE)"'
-          bt = bt.replace(marker, marker + '\n    return 0', 1)
+          if marker in bt and 'return 0' not in bt.split(marker)[0]:
+              bt = bt.replace(marker, marker + '\n    return 0', 1)
           bg.write_text(bt)
           INNER
 
