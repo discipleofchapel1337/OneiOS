@@ -91,9 +91,6 @@ jobs:
               """
               if "MTLForwardProgressUsage" not in txt:
                   compat_file.write_text(txt + "\n" + compat)
-                  print("Injected forward decls into RgfxSdkCompat.h")
-          else:
-              print("ERROR: RgfxSdkCompat.h not found at expected path")
           INNER
 
       - name: Build reims-graphics.bundle (arm64e iOS)
@@ -102,7 +99,10 @@ jobs:
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
           cd idroid
-          IOS_MIN="$ver" scripts/build-gpu.sh bundle
+          if ! IOS_MIN="$ver" scripts/build-gpu.sh bundle; then
+            grep -h " error: " build/gpu/bundle/obj/*.log || true
+            exit 1
+          fi
 
       - name: Sign & Package as OneiOS gpuaddon
         run: |
