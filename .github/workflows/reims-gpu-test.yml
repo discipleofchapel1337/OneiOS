@@ -68,38 +68,32 @@ jobs:
           cd idroid
           scripts/gpu-sources.sh
 
-      - name: Inject iOS 27 forward decls and force -include in build-gpu.sh
+      - name: Inject iOS 27 Metal forward decls directly into RgfxSdkCompat.h
         run: |
           python3 - <<'INNER'
           from pathlib import Path
-          p = Path("idroid/gpu/bundle/compat/RgfxIOSPrefix.h")
-          txt = p.read_text()
-          compat = """
-          typedef NSUInteger MTLStages;
-          typedef NSUInteger MTLTensorPlaneType;
-          typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
-              MTLForwardProgressUsageDefault = 0,
-          };
-          @interface MTLComputePipelineDescriptor (OneiOSCompat27)
-          @property (nonatomic) MTLForwardProgressUsage forwardProgressUsage;
-          @end
-          @class MTLTensorBufferAttachments;
-          @interface MTLTextureViewDescriptor (OneiOSCompat27)
-          @property (nonatomic) float minLOD;
-          @end
-          """
-          if "MTLForwardProgressUsage" not in txt:
-              idx = txt.rfind("#endif")
-              p.write_text(txt[:idx] + compat + "\n#endif\n")
-
-          bg = Path("idroid/scripts/build-gpu.sh")
-          bt = bg.read_text()
-          if "-include" not in bt:
-              bt = bt.replace('local COMMON="', 'local COMMON="-include $COMPAT/RgfxIOSPrefix.h ', 1)
-          marker = '    echo "built $B (wire $WIRE)"'
-          if marker in bt and 'return 0' not in bt.split(marker)[0]:
-              bt = bt.replace(marker, marker + '\n    return 0', 1)
-          bg.write_text(bt)
+          compat_file = Path("idroid/work/src/reims-vgpu/guest/bundle/src/RgfxSdkCompat.h")
+          if compat_file.exists():
+              txt = compat_file.read_text()
+              compat = """
+              typedef NSUInteger MTLStages;
+              typedef NSUInteger MTLTensorPlaneType;
+              typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
+                  MTLForwardProgressUsageDefault = 0,
+              };
+              @interface MTLComputePipelineDescriptor (OneiOSCompat27)
+              @property (nonatomic) MTLForwardProgressUsage forwardProgressUsage;
+              @end
+              @class MTLTensorBufferAttachments;
+              @interface MTLTextureViewDescriptor (OneiOSCompat27)
+              @property (nonatomic) float minLOD;
+              @end
+              """
+              if "MTLForwardProgressUsage" not in txt:
+                  compat_file.write_text(txt + "\n" + compat)
+                  print("Injected forward decls into RgfxSdkCompat.h")
+          else:
+              print("ERROR: RgfxSdkCompat.h not found at expected path")
           INNER
 
       - name: Build reims-graphics.bundle (arm64e iOS)
