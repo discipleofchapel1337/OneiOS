@@ -1170,7 +1170,7 @@ fn new_thread(config: *mut XsConfig, index: u64, offset: u64) -> i64 {
 /// bound every map to one chunk's list. One memfd (or one dma-buf) is the single call. 0 or -errno.
 fn fd_mmap(fd: i32, va: u64, size: u64, prot: usize, offset: u64) -> i64 {
     if fd < 0 {
-        return -(libc::ENODEV as i64);
+        return -19;
     }
     let r = sys!(NR_MMAP, va, size, prot, MAP_SHARED | MAP_FIXED | XS_MAP_POPULATE as usize, fd, offset);
     if r < 0 { r } else { 0 }
