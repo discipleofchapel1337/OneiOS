@@ -68,7 +68,7 @@ jobs:
           cd idroid
           scripts/gpu-sources.sh
 
-      - name: Inject iOS 27 Metal forward declarations into RgfxIOSPrefix.h
+      - name: Inject iOS 27 forward decls and force -include in build-gpu.sh
         run: |
           python3 - <<'INNER'
           from pathlib import Path
@@ -91,6 +91,18 @@ jobs:
           if "MTLForwardProgressUsage" not in txt:
               idx = txt.rfind("#endif")
               p.write_text(txt[:idx] + compat + "\n#endif\n")
+
+          # Patch build-gpu.sh to force -include RgfxIOSPrefix.h
+          bg = Path("idroid/scripts/build-gpu.sh")
+          bt = bg.read_text()
+          old_common = 'local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Werror \\'
+          new_common = 'local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -include $COMPAT/RgfxIOSPrefix.h -Os -Wall -Werror \\'
+          assert old_common in bt
+          bt = bt.replace(old_common, new_common, 1)
+
+          marker = '    echo "built $B (wire $WIRE)"'
+          bt = bt.replace(marker, marker + '\n    return 0', 1)
+          bg.write_text(bt)
           INNER
 
       - name: Build reims-graphics.bundle (arm64e iOS)
