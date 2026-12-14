@@ -344,7 +344,7 @@ impl Session {
         if let Some(why) = &early_2d {
             logi!("gpu: 2D only: {}", why);
         }
-        let early_2d = if std::path::Path::new("/data/local/tmp/reims-test/gpu-host").exists() { None } else { early_2d };
+        let early_2d = if std::path::Path::new("/data/runtime/bin/gpu-host").exists() { None } else { early_2d };
         let pool_bytes = if config.gpu != Gpu::TwoD && early_2d.is_none() { GPU_POOL_BYTES } else { 0 };
         let media_bytes = if config.encoder != Encoder::Off { MEDIA_POOL_BYTES } else { 0 };
         let window = config.ram_bytes - fb_bytes - pool_bytes - media_bytes;
@@ -743,7 +743,7 @@ impl Session {
             let sys: std::sync::Arc<dyn gpu3d_amdgpu::Dev> = std::sync::Arc::new(gpu3d_amdgpu::System);
             let build = self.image_set.as_ref().map(|s| s.build.clone());
             let kernel = config.kernel.clone();
-            if config.gpu == Gpu::Reims || (config.gpu == Gpu::Auto && std::path::Path::new("/data/local/tmp/reims-test/gpu-host").exists()) {
+            if config.gpu == Gpu::Reims || (config.gpu == Gpu::Auto && std::path::Path::new("/data/runtime/bin/gpu-host").exists()) {
                 match crate::gpu3d_reims::open(pool, pool_bytes) {
                     Ok(g) => {
                         let _ = add_boot_arg(&mut config.boot_args, "oneios-gpu-reims=1");
