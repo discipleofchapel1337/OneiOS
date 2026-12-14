@@ -174,10 +174,11 @@ bool oneios_gpu_discovery_hidden_here(void);
 void oneios_gpu_context_made(uint32_t context, uint32_t capset);
 }
 static bool radeon(void) {return oneios_gpu_accelerator_decided && oneios_gpu_accelerator == ONEIOS_ACCEL_RADEON;}
+static bool reims(void) {return oneios_gpu_accelerator_decided && oneios_gpu_accelerator == ONEIOS_ACCEL_REIMS;}
 // MetalPluginName and MetalPluginClassName (K3, docs/a56-gpu.md): Metal loads /System/Library/Extensions/<name>.bundle
 // (0031's union shows the Data seed's folder there) and makes the device with [[class alloc] initWithAcceleratorPort:].
-const char *oneios_gpu_metal_plugin(void) {return radeon() ? "OneiOSRadeonMetal" : "NativeAdrenoMetal";}
-const char *oneios_gpu_metal_class(void) {return radeon() ? "OneiOSRadeonMetalDevice" : "NativeAdrenoMetalDevice";}
+const char *oneios_gpu_metal_plugin(void) {return reims() ? "reims-graphics" : radeon() ? "OneiOSRadeonMetal" : "NativeAdrenoMetal";}
+const char *oneios_gpu_metal_class(void) {return reims() ? "RgfxMetalDevice" : radeon() ? "OneiOSRadeonMetalDevice" : "NativeAdrenoMetalDevice";}
 // IOGLESBundleName (OneiOSGpuChoice.h oneios_gpu_gles_bundle_for): OneiOSRadeonGL on the A56's accelerator with
 // oneios-gpu-amd-gl=1, else AppleMetalGLRenderer as before.
 const char *oneios_gpu_gles_bundle(void) {return oneios_gpu_gles_bundle_for(radeon() ? ONEIOS_ACCEL_RADEON : ONEIOS_ACCEL_ADRENO, gGl);}
@@ -191,6 +192,7 @@ void oneios_gpu_accelerator_properties(IOService *accelerator)
 // iOS 16.5's stock Metal: NativeAdreno refuses it too). The first 16 refusals of a boot are logged.
 bool oneios_gpu_open_refused(uint32_t type)
 {
+    if (reims()) return !oneios_gpu_reims_open_allowed(type);
     if (!radeon() || oneios_gpu_radeon_open_allowed(type)) return false;
     static volatile uint32_t refused;
     if (OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&refused)) < 16) {
@@ -1272,4 +1274,201 @@ void oneios_adreno_start(void)
     if (test && kernel_thread_start(selftest, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     thread_t reporter = nullptr;
     if (kernel_thread_start(report, nullptr, &reporter) == KERN_SUCCESS) thread_deallocate(reporter);
+}
+
+
+// ---- OneiOSReimsUserClient: forwards IOGPU / 'RGFX' / 'RGSE' to gpu3d_reims.rs ----
+#include "DroidVMVirtioGpu.h"
+
+namespace {
+constexpr uint32_t kReimsLinkMagic = 0x4b4c4749u; // "IGLK"
+constexpr uint32_t kReimsOpOpen = 2;
+constexpr uint32_t kReimsOpMethod = 4;
+constexpr uint32_t kReimsRegionPaBase = 0; // added to 0x1000000000ULL below
+constexpr uint64_t kReimsRegionBase = 0x1000000000ULL;
+
+struct ReimsLinkReq {
+    uint32_t magic, op;
+    uint64_t client, key;
+    uint32_t selector, scalars_in, scalars_out, struct_in_size;
+    uint64_t struct_out_max;
+    uint64_t in[16];
+};
+
+struct ReimsLinkRep {
+    int32_t result;
+    uint32_t scalars_out, struct_out_size, reserved;
+    uint64_t client, key, map_offset, map_size;
+    uint64_t out[16];
+};
+
+static volatile uint32_t gReimsNextCtx = 2;
+static volatile uint32_t gReimsNextRes = 100;
+
+class OneiOSReimsUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(OneiOSReimsUserClient)
+    uint32_t type_{0};
+    uint32_t ctx_{0};
+    uint32_t shmem_res_{0};
+    uint64_t shmem_pa_{0};
+    IOMemoryDescriptor *shmem_md_{nullptr};
+    IOMemoryMap *shmem_map_{nullptr};
+    uint8_t *shmem_va_{nullptr};
+    uint64_t last_map_off_{0};
+    uint64_t last_map_sz_{0};
+
+public:
+    bool initWithTask(task_t owningTask, void *securityToken, UInt32 type, OSDictionary *properties) override {
+        if (!IOUserClient::initWithTask(owningTask, securityToken, type, properties)) return false;
+        type_ = type;
+        if (type_ == 0x52474658u || type_ == 0x52475345u) {
+            ctx_ = OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&gReimsNextCtx));
+            shmem_res_ = OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&gReimsNextRes));
+
+            struct { DroidVMVirtioGpu::Header h; uint32_t nlen, ctx_init; } cc = {
+                {0x200, 0, 0, ctx_, 0, {}}, 0, 6
+            };
+            DroidVMVirtioGpu::Header rsp = {};
+            if (DroidVMVirtioGpu::command(&cc, sizeof cc, nullptr, 0, &rsp, sizeof rsp) || rsp.type != 0x1100) {
+                return false;
+            }
+
+            struct { DroidVMVirtioGpu::Header h; uint32_t res, mem, flags, pad; uint64_t size, blob_id; } cb = {
+                {0x10c, 0, 0, ctx_, 0, {}}, shmem_res_, 2, 1, 0, 0x11000, shmem_res_
+            };
+            if (DroidVMVirtioGpu::command(&cb, sizeof cb, nullptr, 0, &rsp, sizeof rsp) || rsp.type != 0x1100) {
+                return false;
+            }
+
+            struct { DroidVMVirtioGpu::Header h; uint32_t res, pad; } mb = {
+                {0x208, 0, 0, ctx_, 0, {}}, shmem_res_, 0
+            };
+            struct { DroidVMVirtioGpu::Header h; uint32_t map_info, pad; } mr = {};
+            if (DroidVMVirtioGpu::command(&mb, sizeof mb, nullptr, 0, &mr, sizeof mr) || mr.h.type != 0x1106) {
+                return false;
+            }
+            // Pool base is read from /arm-io/virtio-gpu drm-host-pool; offset is mr.map_info & 0x7fffffff.
+            IOService *vgpu = IOService::waitForMatchingService(IOService::serviceMatching("DroidVMVirtioGpu"), 0);
+            if (vgpu) {
+                OSData *poolProp = OSDynamicCast(OSData, vgpu->getProperty("drm-host-pool"));
+                if (poolProp && poolProp->getLength() >= 8) {
+                    uint64_t base = 0;
+                    memcpy(&base, poolProp->getBytesNoCopy(), 8);
+                    shmem_pa_ = base + (mr.map_info & 0x7fffffffu);
+                    shmem_md_ = IOMemoryDescriptor::withPhysicalAddress(shmem_pa_, 0x11000, kIODirectionOutIn);
+                    if (shmem_md_) shmem_map_ = shmem_md_->map();
+                    if (shmem_map_) shmem_va_ = reinterpret_cast<uint8_t *>(shmem_map_->getVirtualAddress());
+                }
+                vgpu->release();
+            }
+            if (!shmem_va_) return false;
+        }
+        return true;
+    }
+
+    IOReturn clientClose() override {
+        if (shmem_map_) { shmem_map_->release(); shmem_map_ = nullptr; }
+        if (shmem_md_) { shmem_md_->release(); shmem_md_ = nullptr; }
+        if (shmem_res_) {
+            struct { DroidVMVirtioGpu::Header h; uint32_t res, pad; } ur = {{0x102, 0, 0, 0, 0, {}}, shmem_res_, 0};
+            DroidVMVirtioGpu::Header rsp = {};
+            DroidVMVirtioGpu::command(&ur, sizeof ur, nullptr, 0, &rsp, sizeof rsp);
+            shmem_res_ = 0;
+        }
+        if (ctx_) {
+            DroidVMVirtioGpu::Header cd = {0x201, 0, 0, ctx_, 0, {}};
+            DroidVMVirtioGpu::Header rsp = {};
+            DroidVMVirtioGpu::command(&cd, sizeof cd, nullptr, 0, &rsp, sizeof rsp);
+            ctx_ = 0;
+        }
+        terminate();
+        return kIOReturnSuccess;
+    }
+
+    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+                            IOExternalMethodDispatch *, OSObject *, void *) override {
+        if ((type_ & 0xffffu) == 1u) {
+            if (selector == 0 && args->structureOutput && args->structureOutputSize == 0x40) {
+                memset(args->structureOutput, 0, 0x40);
+                uint64_t sz = 0x40000000ULL;
+                memcpy(static_cast<uint8_t *>(args->structureOutput) + 0x20, &sz, 8);
+                return kIOReturnSuccess;
+            }
+            if (selector == 2 && args->structureOutput && args->structureOutputSize == 0x218) {
+                memset(args->structureOutput, 0, 0x218);
+                return kIOReturnSuccess;
+            }
+            return kIOReturnUnsupported;
+        }
+        if (!shmem_va_) return kIOReturnNotReady;
+
+        const uint32_t sin = args->structureInputSize;
+        if (sin > 65536) return kIOReturnBadArgument;
+        const size_t pkt_sz = sizeof(DroidVMVirtioGpu::Header) + 8 + 8 + sizeof(ReimsLinkReq) + sin;
+        uint8_t *pkt = static_cast<uint8_t *>(IOMalloc(pkt_sz));
+        if (!pkt) return kIOReturnNoMemory;
+
+        auto *hdr = reinterpret_cast<DroidVMVirtioGpu::Header *>(pkt);
+        *hdr = {0x207, 0, 0, ctx_, 0, {}};
+        uint32_t *cmd_hdr = reinterpret_cast<uint32_t *>(pkt + sizeof(*hdr));
+        cmd_hdr[0] = static_cast<uint32_t>(8 + sizeof(ReimsLinkReq) + sin); // size
+        cmd_hdr[1] = 0;
+        cmd_hdr[2] = 0; // rsp_off
+        cmd_hdr[3] = 65536; // rsp_max
+
+        auto *rq = reinterpret_cast<ReimsLinkReq *>(pkt + sizeof(*hdr) + 16);
+        memset(rq, 0, sizeof(*rq));
+        rq->magic = kReimsLinkMagic;
+        rq->op = kReimsOpMethod;
+        rq->selector = selector;
+        rq->scalars_in = args->scalarInputCount;
+        rq->scalars_out = args->scalarOutputCount;
+        rq->struct_in_size = sin;
+        rq->struct_out_max = args->structureOutputSize;
+        for (uint32_t i = 0; i < args->scalarInputCount && i < 16; i++) rq->in[i] = args->scalarInput[i];
+        if (sin && args->structureInput) memcpy(rq + 1, args->structureInput, sin);
+
+        DroidVMVirtioGpu::Header rsp = {};
+        const IOReturn rc = DroidVMVirtioGpu::command(pkt, uint32_t(pkt_sz), nullptr, 0, &rsp, sizeof rsp);
+        IOFree(pkt, pkt_sz);
+        if (rc || rsp.type != 0x1100) return kIOReturnIOError;
+
+        ReimsLinkRep rep = {};
+        memcpy(&rep, shmem_va_, sizeof rep);
+        for (uint32_t i = 0; i < rep.scalars_out && i < args->scalarOutputCount; i++) {
+            args->scalarOutput[i] = rep.out[i];
+        }
+        args->scalarOutputCount = rep.scalars_out;
+        if (rep.struct_out_size && args->structureOutput && rep.struct_out_size <= args->structureOutputSize) {
+            memcpy(args->structureOutput, shmem_va_ + sizeof rep, rep.struct_out_size);
+        }
+        args->structureOutputSize = rep.struct_out_size;
+        if (rep.map_size) {
+            last_map_off_ = rep.map_offset;
+            last_map_sz_ = rep.map_size;
+        }
+        return IOReturn(rep.result);
+    }
+
+    IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) override {
+        if (type == 1 && last_map_sz_) {
+            *memory = IOMemoryDescriptor::withPhysicalAddress(kReimsRegionBase + last_map_off_, last_map_sz_, kIODirectionOutIn);
+            return *memory ? kIOReturnSuccess : kIOReturnNoMemory;
+        }
+        return kIOReturnUnsupported;
+    }
+};
+OSDefineMetaClassAndStructors(OneiOSReimsUserClient, IOUserClient)
+} // namespace
+
+extern "C" IOReturn oneios_reims_new_user_client(task_t owningTask, uint32_t type, IOUserClient **handler)
+{
+    if (!reims()) return kIOReturnUnsupported;
+    auto *uc = new OneiOSReimsUserClient;
+    if (!uc || !uc->initWithTask(owningTask, nullptr, type, nullptr)) {
+        if (uc) uc->release();
+        return kIOReturnNoMemory;
+    }
+    *handler = uc;
+    return kIOReturnSuccess;
 }

@@ -27,8 +27,9 @@ enum {
     ONEIOS_DRM_CONTEXT_UNKNOWN = 0,   // not read (no 3D, no DRM capset, or the query failed)
     ONEIOS_DRM_CONTEXT_MSM = 1,       // VIRTGPU_DRM_CONTEXT_MSM
     ONEIOS_DRM_CONTEXT_AMDGPU = 2,    // VIRTGPU_DRM_CONTEXT_AMDGPU
+    ONEIOS_DRM_CONTEXT_REIMS = 3,     // iDroid reims-vgpu
 };
-enum { ONEIOS_ACCEL_NONE = 0, ONEIOS_ACCEL_ADRENO = 1, ONEIOS_ACCEL_RADEON = 2 };
+enum { ONEIOS_ACCEL_NONE = 0, ONEIOS_ACCEL_ADRENO = 1, ONEIOS_ACCEL_RADEON = 2, ONEIOS_ACCEL_REIMS = 3 };
 // Why (for the start's log line).
 enum {
     ONEIOS_WHY_3D = 0,               // ADRENO: the host offers 3D (MSM capset or not read)
@@ -37,6 +38,7 @@ enum {
     ONEIOS_WHY_NOT_MSM,              // NONE: the capset's context type is not MSM and there is no oneios-gpu-amd=1
     ONEIOS_WHY_AMD,                  // RADEON: oneios-gpu-amd=1 and an AMDGPU capset
     ONEIOS_WHY_AMD_NOT_AMDGPU,       // NONE: oneios-gpu-amd=1 but no 3D or a capset that is not AMDGPU
+    ONEIOS_WHY_REIMS,
 };
 
 // gpu_state: oneios_gpu3d_state (3: the 3D device is there). context_type: the capset's, 0 not read. metal: the value
@@ -156,5 +158,21 @@ static inline int oneios_gpu_radeon_open_allowed(unsigned type)
 // (mediaserverd's stack overflow, PosterBoard's text, Photos).
 #define ONEIOS_GPU_AMD_CPU_DEFAULT \
     "backboardd,SpringBoard,mediaserverd,PosterBoard,CollectionsPoster,WeatherPoster,SBRendererService,MobileSlideShow"
+
+
+static inline unsigned oneios_gpu_accelerator_choice_v2(
+    unsigned gpu_state, unsigned context_type, int metal, int amd, int reims, unsigned *why)
+{
+    if (reims > 0 && gpu_state == 3 && context_type == ONEIOS_DRM_CONTEXT_REIMS) {
+        if (why) *why = ONEIOS_WHY_REIMS;
+        return ONEIOS_ACCEL_REIMS;
+    }
+    return oneios_gpu_accelerator_choice(gpu_state, context_type, metal, amd, why);
+}
+
+static inline int oneios_gpu_reims_open_allowed(unsigned type)
+{
+    return (type & 0xffffu) == 1u || type == 0x52474658u || type == 0x52475345u;
+}
 
 #endif
