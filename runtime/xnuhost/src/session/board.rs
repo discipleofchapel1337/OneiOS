@@ -326,7 +326,7 @@ impl Session {
         let node = if config.gpu_node.is_empty() { gpu3d_amdgpu::DEFAULT_NODE } else { config.gpu_node.as_str() };
         let kgsl = std::path::Path::new("/dev/kgsl-3d0").exists();
         let mut addon_read: Option<Option<crate::addon::Addon>> = None;
-        let early_2d = gpu3d_amdgpu::early_2d(
+        let early_2d = !std::path::Path::new("/data/local/tmp/reims-test/gpu-host").exists() && gpu3d_amdgpu::early_2d(
             config.gpu == Gpu::Auto,
             kgsl,
             !kgsl && config.gpu == Gpu::Auto && gpu3d_amdgpu::node_check(&gpu3d_amdgpu::System, node).is_ok(),
@@ -742,7 +742,7 @@ impl Session {
             let sys: std::sync::Arc<dyn gpu3d_amdgpu::Dev> = std::sync::Arc::new(gpu3d_amdgpu::System);
             let build = self.image_set.as_ref().map(|s| s.build.clone());
             let kernel = config.kernel.clone();
-            if config.gpu == Gpu::Reims {
+            if config.gpu == Gpu::Reims || (config.gpu == Gpu::Auto && std::path::Path::new("/data/local/tmp/reims-test/gpu-host").exists()) {
                 match crate::gpu3d_reims::open(pool, pool_bytes) {
                     Ok(g) => {
                         let _ = add_boot_arg(&mut config.boot_args, "oneios-gpu-reims=1");

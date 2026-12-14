@@ -762,7 +762,7 @@ pub fn main() -> i32 {
     if mem::create(config.ram_bytes, config.ram_heap).is_err() {
         return EXIT_SETUP;
     }
-    if config.gpu == config::Gpu::Reims {
+    if config.gpu == config::Gpu::Reims || (config.gpu == config::Gpu::Auto && std::path::Path::new("/data/local/tmp/reims-test/gpu-host").exists()) {
         let bin = if !config.gpu_reims_host.is_empty() {
             std::path::PathBuf::from(&config.gpu_reims_host)
         } else {
