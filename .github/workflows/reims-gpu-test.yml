@@ -49,8 +49,10 @@ jobs:
             idroid/build/gpu/host/bin/gpu-host
 
   ios-bundle:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
@@ -68,41 +70,11 @@ jobs:
           cd idroid
           scripts/gpu-sources.sh
 
-      - name: Inject iOS 27 Metal forward decls directly into RgfxSdkCompat.h
-        run: |
-          python3 - <<'INNER'
-          from pathlib import Path
-          compat_file = Path("idroid/work/src/reims-vgpu/guest/bundle/src/RgfxSdkCompat.h")
-          if compat_file.exists():
-              txt = compat_file.read_text()
-              compat = """
-              typedef NSUInteger MTLStages;
-              typedef NSUInteger MTLTensorPlaneType;
-              typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
-                  MTLForwardProgressUsageDefault = 0,
-              };
-              @interface MTLComputePipelineDescriptor (OneiOSCompat27)
-              @property (nonatomic) MTLForwardProgressUsage forwardProgressUsage;
-              @end
-              @class MTLTensorBufferAttachments;
-              @interface MTLTextureViewDescriptor (OneiOSCompat27)
-              @property (nonatomic) float minLOD;
-              @end
-              """
-              if "MTLForwardProgressUsage" not in txt:
-                  compat_file.write_text(txt + "\n" + compat)
-          INNER
-
-      - name: Build reims-graphics.bundle (arm64e iOS)
+      - name: Build reims-graphics.bundle (arm64e iOS 27.2)
         run: |
           set -euo pipefail
-          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
           cd idroid
-          if ! IOS_MIN="$ver" scripts/build-gpu.sh bundle; then
-            grep -h " error: " build/gpu/bundle/obj/*.log || true
-            exit 1
-          fi
+          scripts/build-gpu.sh bundle
 
       - name: Sign & Package as OneiOS gpuaddon
         run: |
