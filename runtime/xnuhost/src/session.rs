@@ -763,12 +763,7 @@ pub fn main() -> i32 {
         return EXIT_SETUP;
     }
     if config.gpu == config::Gpu::Reims || (config.gpu == config::Gpu::Auto && std::path::Path::new("/data/runtime/bin/gpu-host").exists()) {
-        let bin = if !config.gpu_reims_host.is_empty() {
-            std::path::PathBuf::from(&config.gpu_reims_host)
-        } else {
-            let p = std::path::PathBuf::from("/data/runtime/bin/gpu-host");
-            if p.exists() { p } else { std::path::PathBuf::from("gpu-host") }
-        };
+        let bin = std::path::PathBuf::from("/data/runtime/bin/gpu-host");
         let sock = std::path::PathBuf::from("/data/session/reims.sock");
         if let Err(e) = crate::gpu3d_reims::init(&bin, &sock, |_, m| logi!("{}", m)) {
             loge!("gpu: reims init failed: {e}");
