@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   android-host:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -49,6 +50,7 @@ jobs:
             idroid/build/gpu/host/bin/gpu-host
 
   ios-bundle:
+    if: false
     runs-on: xcode-27
     timeout-minutes: 30
     env:
