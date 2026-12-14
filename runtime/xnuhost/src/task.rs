@@ -1145,8 +1145,11 @@ mod machine {
             seccomp = libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
         }
         let chunks = crate::mem::chunk_fd_range();
-        cfg.filter_length =
-            if seccomp { filter_with_reims(&mut cfg.filter, base, base + text as u64, m.fd, chunks, trap_fd, reims) } else { 0 };
+        cfg.filter_length = if seccomp {
+            filter_with_reims(&mut cfg.filter, base, base + text as u64, m.fd, chunks, trap_fd, reims)
+        } else {
+            0
+        };
         if seccomp && cfg.filter_length == 0 {
             loge!("tasks: filter construction failed");
             return Err(crate::mem::SetupFailed);
