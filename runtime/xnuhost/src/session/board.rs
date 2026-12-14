@@ -743,7 +743,7 @@ impl Session {
             let sys: std::sync::Arc<dyn gpu3d_amdgpu::Dev> = std::sync::Arc::new(gpu3d_amdgpu::System);
             let build = self.image_set.as_ref().map(|s| s.build.clone());
             let kernel = config.kernel.clone();
-            if config.gpu == Gpu::Reims || (config.gpu == Gpu::Auto && std::path::Path::new("/data/runtime/bin/gpu-host").exists()) {
+            if config.gpu != Gpu::TwoD && std::path::Path::new("/data/runtime/bin/gpu-host").exists() {
                 match crate::gpu3d_reims::open(pool, pool_bytes) {
                     Ok(g) => {
                         let _ = add_boot_arg(&mut config.boot_args, "oneios-gpu-reims=1");

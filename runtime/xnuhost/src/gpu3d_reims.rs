@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use xh_core::bytes::le;
 use xh_core::thread::lock;
 
-use crate::gpu3d::{self, Entry, Errno, Gpu3d, LogFn, Pool, Retire, POOL_GUARD};
+use crate::gpu3d::{self, Entry, Errno, Gpu3d, LogFn, Pool, Retire};
 
 pub const REGION_PA_BASE: u64 = 0x10_0000_0000;
 pub const SURFACE_PA_BASE: u64 = 0x10_4000_0000;
